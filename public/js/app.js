@@ -2061,6 +2061,42 @@ function parseSegs(data) {
   }).filter((s) => s.start && s.end > s.start);
 }
 
+const SEG_EDGE_MS = 1500;
+
+function segsMaxEnd(segs = S.replaySegs) {
+  let max = 0;
+  const now = Date.now();
+  for (const s of segs || []) if (s.end <= now + 2000 && s.end > max) max = s.end;
+  return max;
+}
+
+// 只返回真正覆盖 t 的分段（容差 1.5s 处理取整缝隙），并把偏移夹在段内。
+function segAt(t, segs = S.replaySegs) {
+  const list = segs || [];
+  let near = null;
+  let nearDist = Infinity;
+  const now = Date.now();
+  for (const s of list) {
+    // 还没写完的分段无法播放，交给 live-replay。
+    if (s.end > now + 2000) continue;
+    if (t >= s.start && t < s.end) return { seg: s, offset: (t - s.start) / 1000 };
+    if (t >= s.start - SEG_EDGE_MS && t <= s.end + SEG_EDGE_MS) {
+      const d = Math.abs((s.start + s.end) / 2 - t);
+      if (d < nearDist) { near = s; nearDist = d; }
+    }
+  }
+  if (!near) return null;
+  const span = Math.max(0.4, (near.end - near.start) / 1000);
+  return { seg: near, offset: Math.max(0, Math.min((t - near.start) / 1000, span - 0.2)) };
+}
+
+function seekVideo(video, sec) {
+  let v = Math.max(0, Number(sec) || 0);
+  const dur = Number(video.duration);
+  if (Number.isFinite(dur) && dur > 0.4) v = Math.min(v, Math.max(0, dur - 0.2));
+  try { video.currentTime = v; } catch {}
+}
+
 function eachDay(a, b) {
   const out = [];
   const s = new Date(`${fmtDay(a)}T00:00:00`);
@@ -2103,21 +2139,28 @@ function panTlTo(ms, mode = "center") {
   }
 }
 
-async function loadReplayData() {
+async function loadReplayData({ force = false } = {}) {
   ensureTlWindow();
   if (!S.replayCam && S.cameras[0]) S.replayCam = camId(S.cameras[0]);
   const startDate = fmtDay(S.tlStart);
   const endDate = fmtDay(S.tlEnd);
   const segKey = `${S.replayCam}|${startDate}|${endDate}`;
-  if (S._segCache && S._segCache.key === segKey) {
-    S.replaySegs = S._segCache.segs;
+  const cached = S._segCache && S._segCache.key === segKey ? S._segCache : null;
+  // 最近窗口的录像正在写入，封口后会随时多出新分段，缓存必须短命。
+  const cachedMax = cached ? segsMaxEnd(cached.segs) : 0;
+  const nearEdge = !cachedMax || Date.now() - cachedMax < 3 * 60 * 1000;
+  const ttl = nearEdge ? 10 * 1000 : 60 * 1000;
+  if (cached && !force && Date.now() - (cached.at || 0) < ttl) {
+    S.replaySegs = cached.segs;
   } else {
     let data = null;
+    let failed = false;
     try {
       data = await api.get(`/api/cameras/${encodeURIComponent(S.replayCam)}/timeline`, {
         start_date: startDate, end_date: endDate,
       });
     } catch {
+      failed = true;
       const segs = [];
       for (const d of eachDay(S.tlStart, S.tlEnd)) {
         try { segs.push(...asList(await api.get("/api/recordings/segments", { camera: S.replayCam, date: d }), ["segments"])); }
@@ -2125,8 +2168,14 @@ async function loadReplayData() {
       }
       data = { segments: segs };
     }
-    S.replaySegs = parseSegs(data);
-    S._segCache = { key: segKey, segs: S.replaySegs };
+    const next = parseSegs(data);
+    if (next.length || !cached || !failed) {
+      S.replaySegs = next;
+      S._segCache = { key: segKey, segs: next, at: Date.now() };
+    } else {
+      // 空响应/瞬时失败时保留旧列表，避免回放区被清空。
+      S.replaySegs = cached.segs;
+    }
   }
   if (!S.replayAllEvents.length || Date.now() - (S._replayEvAt || 0) > 20000) {
     let evs = [];
@@ -2174,6 +2223,14 @@ function timelineInner() {
       const w = Math.min(100, right) - l;
       return `<div class="tl-seg" style="left:${l}%;width:${Math.max(0.15, w)}%"></div>`;
     }).join("")}
+    ${(() => {
+      const m = segsMaxEnd();
+      if (!m || now <= m || now - m > 3 * 60 * 1000) return "";
+      const l = Math.max(0, tlPct(m));
+      const r = Math.min(100, tlPct(now));
+      if (r <= l) return "";
+      return `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="最近录像（尚未落盘，实时回放）"></div>`;
+    })()}
     ${(S.replayEvents || []).map((e) => {
       const p = tlPct(toMs(e.event_time));
       if (p < 0 || p > 100) return "";
@@ -2735,7 +2792,7 @@ async function playRecording(video, poster, recId, seekSec) {
   unmuteReplay(video);
   applySpeed(video);
   if (cur.includes(`/recordings/${recId}/`)) {
-    try { video.currentTime = Math.max(0, seekSec); } catch {}
+    seekVideo(video, seekSec);
     if (S.replayPlaying) video.play().catch(() => {});
     return true;
   }
@@ -2745,7 +2802,7 @@ async function playRecording(video, poster, recId, seekSec) {
   video.src = url;
   const onMeta = () => {
     if (S.playGen !== gen) return;
-    try { video.currentTime = Math.max(0, seekSec); } catch {}
+    seekVideo(video, seekSec);
     if (S.replayPlaying) video.play().catch(() => {});
   };
   video.addEventListener("loadedmetadata", onMeta, { once: true });
@@ -2754,7 +2811,7 @@ async function playRecording(video, poster, recId, seekSec) {
   return true;
 }
 
-async function playReplaySource() {
+async function playReplaySource(retry = true) {
   const video = $("#rp-video");
   const poster = $("#rp-poster");
   if (!video) return;
@@ -2776,7 +2833,7 @@ async function playReplaySource() {
   const prev = players.get("replay");
   if (prev?.hls) stopPlayer("replay");
 
-  const t = S.replayAt;
+  const t = Math.min(S.replayAt || Date.now(), Date.now());
   const gen = ++S.playGen;
   if (S.replayEventId) {
     try {
@@ -2800,19 +2857,19 @@ async function playReplaySource() {
     } catch {}
   }
 
-  const seg = (S.replaySegs || []).find((s) => t >= s.start && t < s.end)
-    || (S.replaySegs || []).filter((s) => s.start <= t).sort((a, b) => b.start - a.start)[0];
-  if (seg?.id) {
+  const hit = segAt(t);
+  if (hit?.seg?.id) {
     try {
-      await playRecording(video, poster, seg.id, Math.max(0, (t - seg.start) / 1000));
+      await playRecording(video, poster, hit.seg.id, hit.offset);
       return;
     } catch {}
     try {
-      const info = await api.get(`/api/recordings/${seg.id}/url`);
+      const info = await api.get(`/api/recordings/${hit.seg.id}/url`);
       const url = info?.url || info?.hls_url || "";
       if (url) {
+        stopPlayer("replay");
         if (String(url).includes(".m3u8")) {
-          attachHls(video, url, "replay", false);
+          attachHls(video, url, "replay", false, { startAt: hit.offset });
           video.hidden = false;
           if (poster) poster.hidden = true;
           return;
@@ -2821,7 +2878,16 @@ async function playReplaySource() {
         video.hidden = false;
         if (poster) poster.hidden = true;
         unmuteReplay(video);
+        applySpeed(video);
         if (S.replayPlaying) video.play().catch(() => {});
+        const onMeta = () => {
+          if (S.playGen !== gen) return;
+          seekVideo(video, hit.offset);
+          if (S.replayPlaying) video.play().catch(() => {});
+        };
+        video.addEventListener("loadedmetadata", onMeta, { once: true });
+        video.load();
+        players.set("replay", { hls: null, video, url });
         return;
       }
     } catch {}
@@ -2829,14 +2895,31 @@ async function playReplaySource() {
 
   try {
     const lr = await api.get(`/api/cameras/${encodeURIComponent(cam)}/live-replay`, { ts: Math.round(t) });
+    if (S.playGen !== gen) return;
     if (lr?.mode === "hls_live") {
       const url = hlsFromGrant(lr, livePref(cam).source);
       if (url) {
-        attachHls(video, url, "replay", false, { secondsBehind: lr.seconds_behind_live });
+        const behind = Math.max(0, Number(lr.seconds_behind_live) || Math.round((Date.now() - t) / 1000));
+        attachHls(video, url, "replay", false, {
+          secondsBehind: behind,
+          onFail: () => {
+            if (S.playGen !== gen) return;
+            showPoster(poster, cam);
+            video.hidden = true;
+          },
+        });
         video.hidden = false;
         if (poster) poster.hidden = true;
         return;
       }
+    }
+    // 分段刚封口、时间轴缓存还没刷新时，强刷一次再试。
+    if (retry && lr?.mode === "recording" && Date.now() - t < 10 * 60 * 1000) {
+      await loadReplayData({ force: true });
+      if (S.playGen !== gen) return;
+      if (typeof refreshTimelineDom === "function") refreshTimelineDom();
+      await playReplaySource(false);
+      return;
     }
   } catch {}
   showPoster(poster, cam);

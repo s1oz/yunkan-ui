@@ -72,6 +72,7 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
   video.setAttribute("autoplay", "");
   video.volume = mediaVolume();
   const behind = Number(extra.secondsBehind || 0);
+  const startAt = Number(extra.startAt || 0);
   const onPlay = extra.onPlay || (() => {});
   const onFail = extra.onFail || (() => {});
   const needVideo = extra.needVideo !== false;
@@ -80,6 +81,7 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
     const live = !behind;
     const hls = new window.Hls({
       enableWorker: true,
+      startPosition: behind > 0 ? -behind : (startAt > 0 ? startAt : -1),
       lowLatencyMode: live,
       liveSyncDuration: live ? 2 : Math.max(1, behind),
       liveMaxLatencyDuration: live ? 8 : undefined,
@@ -95,7 +97,36 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
     const failOnce = () => { if (!shown) { shown = true; onFail(); } };
     const okOnce = () => { if (!shown) { shown = true; onPlay(); } };
     const liveLooksReady = () => !needVideo || (video.videoWidth > 0 && video.readyState >= 2 && !video.paused);
-    hls.on(window.Hls.Events.MANIFEST_PARSED, () => { playMedia(video, !muted); });
+    const seekIntoStream = () => {
+      let target = null;
+      if (behind > 0) {
+        if (Number.isFinite(hls.liveSyncPosition)) target = hls.liveSyncPosition - behind;
+        else if (Number.isFinite(video.duration) && video.duration > 0) target = video.duration - behind;
+      } else if (startAt > 0) {
+        target = startAt;
+      }
+      if (target == null || !Number.isFinite(target)) return false;
+      if (Number.isFinite(video.duration) && video.duration > 0.4) target = Math.min(target, video.duration - 0.2);
+      try { video.currentTime = Math.max(0, target); } catch { return false; }
+      return true;
+    };
+    let seekTries = behind > 0 ? 6 : 1;
+    const trySeek = () => {
+      if (seekTries <= 0) return;
+      if (seekIntoStream()) seekTries = 0;
+      else seekTries -= 1;
+    };
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      if (behind > 0) { try { hls.startLoad(-behind); } catch {} }
+      trySeek();
+      playMedia(video, !muted);
+      if (behind > 0) {
+        setTimeout(trySeek, 400);
+        setTimeout(trySeek, 1200);
+        setTimeout(trySeek, 2400);
+      }
+    });
+    hls.on(window.Hls.Events.LEVEL_LOADED, trySeek);
     video.addEventListener("playing", () => {
       let tries = needVideo ? 8 : 1;
       const check = () => {

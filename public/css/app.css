@@ -474,6 +474,10 @@ html[data-theme="day"] .tl, html[data-theme="blue"] .tl { background: #1a1d22; }
   position: absolute; top: 20px; height: 16px; background: rgba(0,111,255,.55);
   border-radius: 2px; min-width: 2px; pointer-events: none;
 }
+.tl-seg.tl-live {
+  background: repeating-linear-gradient(45deg, rgba(0,200,120,.55) 0 6px, rgba(0,200,120,.22) 6px 12px);
+  border: 1px solid rgba(0,200,120,.82);
+}
 .tl-ev {
   position: absolute; top: 0; width: 20px; height: 34px;
   border: 0; padding: 0; background: transparent;
