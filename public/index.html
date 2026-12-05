@@ -7,14 +7,23 @@
   <meta name="description" content="云瞰每一帧" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/css/app.css" />
+  <style>
+    #build-version {
+      position: relative; z-index: 3; margin: 0; padding: 8px 16px;
+      background: var(--bg); color: var(--muted); font-size: 11px;
+      text-align: center; overflow-wrap: anywhere;
+    }
+  </style>
 </head>
 <body>
   <div id="root">
     <div id="frame"></div>
     <div id="home-keep"></div>
   </div>
+  <footer id="build-version" role="status">版本信息加载中…</footer>
   <div id="toasts" class="toasts"></div>
   <script src="/js/vendor/hls.min.js"></script>
+  <script src="/js/version.js" defer></script>
   <script type="module" src="/js/app.js"></script>
 </body>
 </html>

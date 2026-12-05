@@ -51,13 +51,39 @@ test('cross-midnight terminal refresh queries next date and loads new segment', 
   await start(h,[first]); h.video.end(); await flush();
   assert.ok(Number(queries[0].end_date) >= Math.floor(next.start/86400000)); assert.equal(h.video.src,'/api/recordings/morning/download');
 });
-test('event recording uses actual start or event_start_ms and stops at end_ms', async () => {
-  for (const known of [true,false]) {
-    const h = harness(); h.S.replayAt = 107000; h.S.replayEventId = 'ev'; h.S.replaySegs = known ? [A] : [];
-    h.context.api.get = async () => ({recording_id:'A',seek_ms:2000,event_start_ms:7000,end_ms:5000});
-    await h.context.playReplaySource(); h.video.meta(); h.video.currentTime = 3; h.context.tickReplay(); h.frame(); assert.equal(h.S.replayAt,103000);
-    h.video.currentTime = 6; h.video.emit('timeupdate'); assert.equal(h.video.currentTime,5); assert.equal(h.video.paused,true); assert.equal(h.S.replayPlaying,false);
-  }
+test('selected event bypasses hanging clip API and retains continuous recovery semantics', async () => {
+  const h = harness(); const calls = [];
+  h.S.replayEventId = 'ev'; h.S.replayAt = A.start + 2000;
+  h.context.api.get = (url) => {
+    calls.push(url);
+    return url.includes('/clip') ? new Promise(() => {}) : Promise.resolve({url: 'recovered.mp4'});
+  };
+  await start(h); assert.deepEqual(calls, []);
+  h.video.currentTime = 6; h.video.emit('error'); await flush();
+  assert.equal(h.video.src, 'recovered.mp4'); h.video.meta();
+  assert.equal(h.video.currentTime, 6); assert.equal(h.video.playbackRate, 2);
+  assert.equal(h.S.replayEventId, 'ev'); assert.equal(h.run('replayMedia.valid()'), true);
+  h.video.end(); await flush(); h.video.meta();
+  assert.equal(h.video.src, '/api/recordings/B/download');
+  assert.equal(h.S.replayPlaying, true); assert.equal(h.run('replayMedia.valid()'), true);
+  assert.deepEqual(calls, ['/api/recordings/A/url']);
+});
+
+test('selected event without a segment uses recent live-replay, not a finite clip', async () => {
+  const h = harness(); const calls = [];
+  h.S.replayAt = Date.now() - 5000; h.S.replayEventId = 'ev';
+  h.context.api.get = async (url) => {
+    calls.push(url);
+    return {mode: 'hls_live', url: 'recent.m3u8', clip_available: true, recording_id: 'A', end_ms: 1000};
+  };
+  await h.context.playReplaySource();
+  assert.deepEqual(calls, ['/api/cameras/cam-a/live-replay']);
+  assert.equal(h.video.src, 'recent.m3u8');
+  const at = h.S.replayAt;
+  h.video.currentTime = 40; await h.video.play(); h.video.readyState = 4; h.video.emit('playing');
+  h.video.currentTime = 46; h.context.tickReplay(); h.frame();
+  assert.equal(h.S.replayAt, at + 6000);
+  assert.equal(h.S.replayEventId, 'ev'); assert.equal(h.run('replayMedia.valid()'), true);
 });
 
 test('hanging terminal list refresh has a deadline and remains terminal', async () => {

@@ -2941,7 +2941,6 @@ async function advanceReplaySegment(ctx) {
     if (!ctx.valid()) return;
     if (!next) { ctx.terminal = true; replayStopped(); return; }
     S.replayAt = next.start;
-    S.replayEventId = null;
     // Identity selection avoids SEG_EDGE_MS selecting the ended segment again.
     resetReplayMedia();
     await playRecording(ctx.video, $("#rp-poster"), next.id, 0, next);
@@ -3036,33 +3035,7 @@ async function playReplaySource(retry = true) {
   if (prev?.hls) stopPlayer("replay");
 
   const t = Math.min(S.replayAt || Date.now(), Date.now());
-  if (S.replayEventId) {
-    try {
-      const clip = await api.get(`/api/events/${S.replayEventId}/clip`);
-      if (!valid()) return;
-      if (clip?.clip_available) {
-        stopPlayer("replay");
-        bindReplayMedia(video, gen);
-        video.src = `/api/events/${S.replayEventId}/clip/video?t=${gen}`;
-        video.hidden = false;
-        if (poster) poster.hidden = true;
-        unmuteReplay(video);
-        applySpeed(video);
-        if (S.replayPlaying) video.play().catch(() => {});
-        players.set("replay", { hls: null, video, url: video.src });
-        return;
-      }
-      if (clip?.recording_id) {
-        const actual = S.replaySegs.find((s) => String(s.id) === String(clip.recording_id));
-        const mediaBase = actual?.start ?? (clip.event_start_ms != null ? t - Number(clip.event_start_ms) : t - Number(clip.seek_ms || 0));
-        await playRecording(video, poster, clip.recording_id, (clip.seek_ms || 0) / 1000, null,
-          { mediaBase, endSec: clip.end_ms != null ? Number(clip.end_ms) / 1000 : null });
-        return;
-      }
-    } catch {}
-    if (!valid()) return;
-  }
-
+  // Event selection highlights the timeline; it never selects a finite clip.
   const hit = segAt(t);
   if (hit?.seg?.id) {
     await playRecording(video, poster, hit.seg.id, hit.offset, hit.seg);

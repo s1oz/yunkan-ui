@@ -4,6 +4,13 @@ WORKDIR /app
 
 COPY serve.py /app/serve.py
 COPY public /app/public
+COPY scripts/write-version.py /app/scripts/write-version.py
+
+ARG BUILD_VERSION=dev
+ARG BUILD_REVISION=""
+ARG BUILD_BUILT_AT=""
+RUN BUILD_VERSION="$BUILD_VERSION" BUILD_REVISION="$BUILD_REVISION" BUILD_BUILT_AT="$BUILD_BUILT_AT" \
+    python3 /app/scripts/write-version.py
 
 ENV TZ=Asia/Shanghai \
     HOST=0.0.0.0 \

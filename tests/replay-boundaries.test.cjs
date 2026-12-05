@@ -47,6 +47,7 @@ function harness() {
     document: {hidden: false}, toast: () => {},
     refreshTimelineDom: () => {}, refreshTimelineHead: () => {},
     setReplayLiveUi: (on) => { S.replayLive = on; },
+    go: (route) => { S.route = route; }, panTlTo: () => {},
     ensureGrant: async () => ({url: 'live.m3u8'}), hlsFromGrant: (g) => g.url,
     aacHlsFromGrant: () => '', livePref: () => ({ source: '' }), fillAuthImg: async () => {},
     api: { get: async () => ({}) },
@@ -59,7 +60,8 @@ function harness() {
     between('function parseSegs(', 'function eachDay(') +
     between('async function loadReplayData(', 'function tlPct(') +
     between('function applySpeed(', 'async function jumpTlEvent(') +
-    between('async function seekReplay(', 'const root = $("#root");'), context);
+    between('async function jumpReplay(', 'function eventPopHtml(') +
+    between('async function jumpTlEvent(', 'const root = $("#root");'), context);
   vm.runInContext('async function toggleReplay(el) { const act = "rp-toggle"; ' +
     between('    if (act === "rp-toggle") {', '    if (act === "rp-speed") {') + '}', context);
   const run = (code) => vm.runInContext(code, context);
@@ -170,17 +172,57 @@ for (const change of ['seek', 'camera', 'live', 'teardown']) {
   });
 }
 
-test('event clip and event recording fallback stay self-contained', async () => {
-  for (const clip of [{clip_available: true}, {recording_id: 'A', seek_ms: 2000}]) {
-    const h = harness(); h.S.replayEventId = 'event'; h.S.replaySegs = [A, B];
-    h.context.api.get = async () => clip;
-    await h.context.playReplaySource(); h.video.meta();
-    h.video.currentTime += 1; h.context.tickReplay(); h.frame();
-    assert.equal(h.S.replayAt, clip.recording_id ? 103000 : 101000);
-    h.video.end(); await flush();
-    assert.equal(h.S.replayPlaying, false);
-    assert.equal(h.refreshes(), 0);
+test('event entries ignore finite clips and continue past event endpoint into next segment', async () => {
+  for (const entry of ['jumpReplay', 'jumpTlEvent']) {
+    for (const clip of [{clip_available: true}, {recording_id: 'A', seek_ms: 2000, end_ms: 5000}]) {
+      const h = harness(); h.S.replaySegs = [A, B]; const calls = [];
+      h.context.api.get = async (url) => { calls.push(url); return clip; };
+      if (entry === 'jumpReplay') {
+        await h.context.jumpReplay({id: 'event', camera_id: 'cam-a', event_time: A.start + 2000});
+        assert.equal(h.S.route, '/replay');
+        await h.context.playReplaySource();
+      } else {
+        await h.context.jumpTlEvent({dataset: {eid: 'event', cam: 'cam-a', ms: String(A.start + 2000)}});
+      }
+      h.video.meta();
+      assert.equal(h.video.src, '/api/recordings/A/download');
+      assert.equal(h.video.currentTime, 2);
+      assert.equal(h.run('replayMedia.seg.id'), 'A');
+      h.video.currentTime = 6; h.video.emit('timeupdate'); h.context.tickReplay(); h.frame();
+      assert.equal(h.S.replayAt, A.start + 6000);
+      assert.equal(h.video.paused, false);
+      assert.equal(h.S.replayPlaying, true);
+      assert.equal(h.S.replayEventId, 'event');
+      assert.equal(h.run('replayMedia.valid()'), true);
+      h.video.end(); await flush(); h.video.meta();
+      assert.equal(h.video.src, '/api/recordings/B/download');
+      assert.equal(h.video.currentTime, 0);
+      assert.equal(h.S.replayEventId, 'event');
+      assert.equal(h.run('replayMedia.valid()'), true);
+      assert.equal(h.S.replayPlaying, true);
+      assert.equal(h.video.paused, false);
+      h.video.currentTime = 2; h.frame();
+      assert.equal(h.S.replayAt, B.start + 2000);
+      assert.deepEqual(calls, []);
+      assert.equal(h.refreshes(), 0);
+    }
   }
+});
+
+test('event selection and +5/-5/-15 manual seeks use the same file and correct offsets', async () => {
+  const h = harness(); const seg = {id: 'long', start: 100000, end: 140000};
+  h.S.replaySegs = [seg]; h.video.duration = 40;
+  await h.context.jumpTlEvent({dataset: {eid: 'event', cam: 'cam-a', ms: '120000'}});
+  h.video.meta(); assert.equal(h.video.currentTime, 20);
+  for (const [delta, offset] of [[5000, 25], [-5000, 20], [-15000, 5]]) {
+    await h.context.skipReplay(delta); h.video.meta();
+    assert.equal(h.video.src, '/api/recordings/long/download');
+    assert.equal(h.video.currentTime, offset);
+    assert.equal(h.S.replayAt, seg.start + offset * 1000);
+    assert.equal(h.run('replayMedia.valid()'), true);
+    assert.equal(h.S.replayPlaying, true);
+  }
+  assert.equal(h.video.loads, 1);
 });
 
 test('live mode tracks now and delayed old grant never replaces a new seek', async () => {
