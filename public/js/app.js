@@ -110,6 +110,7 @@ const S = {
 const zoomMap = new Map();
 let mosaicObs = null;
 let replayTimer = 0;
+let replayMedia = null;
 let clockTimer = 0;
 
 const blobs = new Set();
@@ -130,6 +131,7 @@ function mosaicAlive() {
   return !!$("#home-keep .mtile");
 }
 function stopPagePlayers() {
+  resetReplayMedia();
   for (const key of [...players.keys()]) {
     if (mosaicAlive() && (key.startsWith("tile-") || key.startsWith("aac-"))) continue;
     stopPlayer(key);
@@ -2142,6 +2144,9 @@ function panTlTo(ms, mode = "center") {
 async function loadReplayData({ force = false } = {}) {
   ensureTlWindow();
   if (!S.replayCam && S.cameras[0]) S.replayCam = camId(S.cameras[0]);
+  const cam = S.replayCam;
+  const dataGen = S._replayDataGen = (S._replayDataGen || 0) + 1;
+  const current = () => S.replayCam === cam && S._replayDataGen === dataGen;
   const startDate = fmtDay(S.tlStart);
   const endDate = fmtDay(S.tlEnd);
   const segKey = `${S.replayCam}|${startDate}|${endDate}`;
@@ -2156,18 +2161,19 @@ async function loadReplayData({ force = false } = {}) {
     let data = null;
     let failed = false;
     try {
-      data = await api.get(`/api/cameras/${encodeURIComponent(S.replayCam)}/timeline`, {
+      data = await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
         start_date: startDate, end_date: endDate,
       });
     } catch {
       failed = true;
       const segs = [];
       for (const d of eachDay(S.tlStart, S.tlEnd)) {
-        try { segs.push(...asList(await api.get("/api/recordings/segments", { camera: S.replayCam, date: d }), ["segments"])); }
+        try { segs.push(...asList(await api.get("/api/recordings/segments", { camera: cam, date: d }), ["segments"])); }
         catch {}
       }
       data = { segments: segs };
     }
+    if (!current()) return;
     const next = parseSegs(data);
     if (next.length || !cached || !failed) {
       S.replaySegs = next;
@@ -2183,10 +2189,11 @@ async function loadReplayData({ force = false } = {}) {
     if (!evs.length) evs = S.recent.slice();
     await loadTripwires();
     if (evs.some(extraLooksEmpty)) await hydrateEventExtras(evs);
+    if (!current()) return;
     S.replayAllEvents = evs;
     S._replayEvAt = Date.now();
   }
-  filterReplayEvents();
+  if (current()) filterReplayEvents();
 }
 
 function tlPct(ms) {
@@ -2748,15 +2755,16 @@ function unmuteReplay(video) {
   video.muted = false;
 }
 
-async function playReplayLive(video, poster, cam) {
+async function playReplayLive(video, poster, cam, valid) {
   const grant = await ensureGrant(cam);
+  if (!valid()) return true;
   const url = hlsFromGrant(grant, livePref(cam).source);
   const aacUrl = aacHlsFromGrant(grant);
   if (!url) return false;
   video.volume = mediaVolume();
   attachHls(video, url, "replay", !!aacUrl, {
-    onPlay: () => { video.hidden = false; if (poster) poster.hidden = true; },
-    onFail: () => { stopReplayAac(); video.hidden = true; showPoster(poster, cam); },
+    onPlay: () => { if (!valid()) return; video.hidden = false; if (poster) poster.hidden = true; },
+    onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); },
   });
   if (aacUrl) {
     const aac = $("#rp-aac") || video;
@@ -2764,6 +2772,7 @@ async function playReplayLive(video, poster, cam) {
       attachHls(aac, aacUrl, "replay-aac", false, {
         needVideo: false,
         onFail: () => {
+          if (!valid()) return;
           stopReplayAac();
           playMedia(video, true);
         },
@@ -2784,29 +2793,104 @@ function showPoster(poster, cam) {
   fillAuthImg(poster).catch(() => {});
 }
 
-async function playRecording(video, poster, recId, seekSec) {
-  const url = `/api/recordings/${encodeURIComponent(recId)}/download`;
-  const cur = video.getAttribute("src") || "";
+function resetReplayMedia() {
+  ++S.playGen;
+  if (replayTimer) cancelAnimationFrame(replayTimer);
+  replayTimer = 0;
+  if (S._liveSnap) { clearInterval(S._liveSnap); S._liveSnap = 0; }
+  replayMedia?.cleanup();
+  replayMedia = null;
+}
+
+function replayStopped() {
+  S.replayPlaying = false;
+  const toggle = $("[data-act=rp-toggle]");
+  if (toggle) toggle.textContent = "播放";
+  refreshTimelineHead();
+}
+
+function bindReplayMedia(video, gen, { seg = null, base = S.replayAt, offset = 0 } = {}) {
+  replayMedia?.cleanup();
+  const cam = S.replayCam;
+  const eventId = S.replayEventId;
+  const ctx = {
+    video, seg, base, ready: false, advancing: false, refreshed: false,
+    valid: () => S.playGen === gen && S.replayCam === cam && !S.replayLive &&
+      S.replayEventId === eventId && $("#rp-video") === video,
+    cleanup: () => {
+      video.removeEventListener("loadedmetadata", onMeta);
+      video.removeEventListener("ended", onEnded);
+    },
+  };
+  const onMeta = () => {
+    if (!ctx.valid()) return;
+    seekVideo(video, offset);
+    ctx.base = seg ? seg.start : base - video.currentTime * 1000;
+    ctx.ready = true;
+    applySpeed(video);
+    if (S.replayPlaying) video.play().catch(() => {});
+    else video.pause();
+  };
+  const onEnded = () => {
+    if (!ctx.valid() || ctx.advancing || !video.ended) return;
+    if (ctx.ready) S.replayAt = ctx.base + video.currentTime * 1000;
+    if (seg) void advanceReplaySegment(ctx);
+    else replayStopped();
+  };
+  video.addEventListener("loadedmetadata", onMeta, { once: true });
+  video.addEventListener("ended", onEnded);
+  replayMedia = ctx;
+  return { ctx, onMeta };
+}
+
+async function advanceReplaySegment(ctx) {
+  if (!ctx.valid() || ctx.advancing) return;
+  ctx.advancing = true;
+  const nextSegment = () => (S.replaySegs || [])
+    .filter((s) => s.id && String(s.id) !== String(ctx.seg.id) &&
+      s.start > ctx.seg.start && s.end > ctx.seg.end && s.end <= Date.now() + 2000)
+    .sort((a, b) => a.start - b.start || a.end - b.end)[0];
+  try {
+    let next = nextSegment();
+    if (!next && !ctx.refreshed) {
+      ctx.refreshed = true;
+      await loadReplayData({ force: true });
+      if (!ctx.valid()) return;
+      next = nextSegment();
+    }
+    if (!ctx.valid()) return;
+    if (!next) { replayStopped(); return; }
+    S.replayAt = next.start;
+    S.replayEventId = null;
+    // Identity selection avoids SEG_EDGE_MS selecting the ended segment again.
+    resetReplayMedia();
+    await playRecording(ctx.video, $("#rp-poster"), next.id, 0, next);
+    refreshTimelineDom();
+    if (S.replayPlaying) tickReplay();
+  } catch {
+    if (ctx.valid()) replayStopped();
+  } finally {
+    ctx.advancing = false;
+  }
+}
+
+async function playRecording(video, poster, recId, seekSec, seg = null) {
+  const url = "/api/recordings/" + encodeURIComponent(recId) + "/download";
+  const same = video.getAttribute("src") === url;
+  const gen = S.playGen;
+  if (!same) stopPlayer("replay");
+  const { onMeta } = bindReplayMedia(video, gen, { seg, offset: seekSec });
   video.hidden = false;
   if (poster) poster.hidden = true;
   unmuteReplay(video);
   applySpeed(video);
-  if (cur.includes(`/recordings/${recId}/`)) {
-    seekVideo(video, seekSec);
-    if (S.replayPlaying) video.play().catch(() => {});
-    return true;
+  if (same && video.readyState >= 1) {
+    video.removeEventListener("loadedmetadata", onMeta);
+    onMeta();
+  } else {
+    video.src = url;
+    video.load();
   }
-  stopPlayer("replay");
-  const gen = ++S.playGen;
-  video.volume = mediaVolume();
-  video.src = url;
-  const onMeta = () => {
-    if (S.playGen !== gen) return;
-    seekVideo(video, seekSec);
-    if (S.replayPlaying) video.play().catch(() => {});
-  };
-  video.addEventListener("loadedmetadata", onMeta, { once: true });
-  video.load();
   players.set("replay", { hls: null, video, url });
   return true;
 }
@@ -2815,12 +2899,19 @@ async function playReplaySource(retry = true) {
   const video = $("#rp-video");
   const poster = $("#rp-poster");
   if (!video) return;
-  unmuteReplay(video);
+  resetReplayMedia();
+  const gen = S.playGen;
   const cam = S.replayCam;
+  const eventId = S.replayEventId;
+  const live = S.replayLive;
+  const valid = () => S.playGen === gen && S.replayCam === cam &&
+    S.replayEventId === eventId && S.replayLive === live && $("#rp-video") === video;
+  unmuteReplay(video);
   if (S.replayLive) {
     try {
-      if (await playReplayLive(video, poster, cam)) return;
+      if (await playReplayLive(video, poster, cam, valid)) return;
     } catch {}
+    if (!valid()) return;
     stopReplayAac();
     showPoster(poster, cam);
     video.hidden = true;
@@ -2834,13 +2925,13 @@ async function playReplaySource(retry = true) {
   if (prev?.hls) stopPlayer("replay");
 
   const t = Math.min(S.replayAt || Date.now(), Date.now());
-  const gen = ++S.playGen;
   if (S.replayEventId) {
     try {
       const clip = await api.get(`/api/events/${S.replayEventId}/clip`);
-      if (S.playGen !== gen) return;
+      if (!valid()) return;
       if (clip?.clip_available) {
         stopPlayer("replay");
+        bindReplayMedia(video, gen);
         video.src = `/api/events/${S.replayEventId}/clip/video?t=${gen}`;
         video.hidden = false;
         if (poster) poster.hidden = true;
@@ -2855,37 +2946,35 @@ async function playReplaySource(retry = true) {
         return;
       }
     } catch {}
+    if (!valid()) return;
   }
 
   const hit = segAt(t);
   if (hit?.seg?.id) {
     try {
-      await playRecording(video, poster, hit.seg.id, hit.offset);
+      await playRecording(video, poster, hit.seg.id, hit.offset, hit.seg);
       return;
     } catch {}
     try {
       const info = await api.get(`/api/recordings/${hit.seg.id}/url`);
+      if (!valid()) return;
       const url = info?.url || info?.hls_url || "";
       if (url) {
         stopPlayer("replay");
         if (String(url).includes(".m3u8")) {
+          bindReplayMedia(video, gen, { seg: hit.seg, offset: hit.offset });
           attachHls(video, url, "replay", false, { startAt: hit.offset });
           video.hidden = false;
           if (poster) poster.hidden = true;
           return;
         }
+        bindReplayMedia(video, gen, { seg: hit.seg, offset: hit.offset });
         video.src = url;
         video.hidden = false;
         if (poster) poster.hidden = true;
         unmuteReplay(video);
         applySpeed(video);
         if (S.replayPlaying) video.play().catch(() => {});
-        const onMeta = () => {
-          if (S.playGen !== gen) return;
-          seekVideo(video, hit.offset);
-          if (S.replayPlaying) video.play().catch(() => {});
-        };
-        video.addEventListener("loadedmetadata", onMeta, { once: true });
         video.load();
         players.set("replay", { hls: null, video, url });
         return;
@@ -2895,15 +2984,26 @@ async function playReplaySource(retry = true) {
 
   try {
     const lr = await api.get(`/api/cameras/${encodeURIComponent(cam)}/live-replay`, { ts: Math.round(t) });
-    if (S.playGen !== gen) return;
+    if (!valid()) return;
     if (lr?.mode === "hls_live") {
       const url = hlsFromGrant(lr, livePref(cam).source);
       if (url) {
         const behind = Math.max(0, Number(lr.seconds_behind_live) || Math.round((Date.now() - t) / 1000));
+        const { ctx } = bindReplayMedia(video, gen);
+        ctx.cleanup();
+        const anchor = () => {
+          if (!valid()) return;
+          ctx.base = t - video.currentTime * 1000;
+          ctx.ready = true;
+          applySpeed(video);
+          if (!S.replayPlaying) video.pause();
+        };
+        video.addEventListener("playing", anchor, { once: true });
+        ctx.cleanup = () => video.removeEventListener("playing", anchor);
         attachHls(video, url, "replay", false, {
           secondsBehind: behind,
           onFail: () => {
-            if (S.playGen !== gen) return;
+            if (!valid()) return;
             showPoster(poster, cam);
             video.hidden = true;
           },
@@ -2916,25 +3016,27 @@ async function playReplaySource(retry = true) {
     // 分段刚封口、时间轴缓存还没刷新时，强刷一次再试。
     if (retry && lr?.mode === "recording" && Date.now() - t < 10 * 60 * 1000) {
       await loadReplayData({ force: true });
-      if (S.playGen !== gen) return;
+      if (!valid()) return;
       if (typeof refreshTimelineDom === "function") refreshTimelineDom();
       await playReplaySource(false);
       return;
     }
   } catch {}
+  if (!valid()) return;
+  stopPlayer("replay");
   showPoster(poster, cam);
   video.hidden = true;
 }
 
 function tickReplay() {
   if (replayTimer) cancelAnimationFrame(replayTimer);
-  let last = performance.now();
-  const step = (now) => {
+  const step = () => {
     if (!S.replayPlaying) return;
-    const dt = (now - last) / 1000;
-    last = now;
     if (S.replayLive) S.replayAt = Date.now();
-    else S.replayAt = (S.replayAt || 0) + dt * 1000 * S.replaySpeed;
+    else if (replayMedia?.valid() && replayMedia.ready && !replayMedia.advancing &&
+      !replayMedia.video.paused && !replayMedia.video.seeking && replayMedia.video.readyState >= 2) {
+      S.replayAt = replayMedia.base + replayMedia.video.currentTime * 1000;
+    }
     if (S.replayAt > S.tlEnd) {
       const span = S.tlEnd - S.tlStart;
       S.tlStart = S.replayAt - span * 0.8;
@@ -3388,7 +3490,9 @@ root.addEventListener("click", async (e) => {
       const video = $("#rp-video");
       const aac = $("#rp-aac");
       if (S.replayPlaying) {
-        if (video) playMedia(video, !players.get("replay-aac"));
+        if (video?.ended && replayMedia?.seg && replayMedia.valid()) {
+          await advanceReplaySegment(replayMedia);
+        } else if (video) playMedia(video, !players.get("replay-aac"));
         if (aac && players.get("replay-aac")) playMedia(aac, true);
         tickReplay();
       } else {
