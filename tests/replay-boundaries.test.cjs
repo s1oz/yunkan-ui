@@ -29,8 +29,10 @@ function harness() {
     replaySpeed: 2, replaySegs: [], replayEventId: null, playGen: 0,
     tlStart: 1, tlEnd: 900000, replayAllEvents: [1], _replayEvAt: Date.now(), recent: [] };
   const players = new Map();
-  let raf = null, refreshes = 0;
-  const context = vm.createContext({ S, players, Date, Number, Math, String, encodeURIComponent,
+  let raf = null, refreshes = 0, now = Date.now(), timerId = 0;
+  const timers = new Map();
+  class Clock extends Date { static now() { return now; } }
+  const context = vm.createContext({ S, players, Date: Clock, Number, Math, String, encodeURIComponent,
     $: (sel) => ({ '#rp-video': video, '#rp-poster': poster, '[data-act=rp-toggle]': toggle })[sel] || null,
     $$: () => [], mediaVolume: () => 0.5,
     stopPlayer: (key) => {
@@ -40,7 +42,9 @@ function harness() {
     },
     playMedia: (v) => v.play(), attachHls: (v, url, key) => { v.src = url; players.set(key, {video: v, hls: {}}); },
     requestAnimationFrame: (fn) => { raf = fn; return 1; }, cancelAnimationFrame: () => { raf = null; },
-    clearInterval: () => {}, setInterval: () => 1,
+    clearInterval: (id) => timers.delete(id), setInterval: (fn, ms) => { const id = ++timerId; timers.set(id, {fn, ms, at: now, repeat: true}); return id; },
+    clearTimeout: (id) => timers.delete(id), setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, {fn, ms, at: now}); return id; },
+    document: {hidden: false}, toast: () => {},
     refreshTimelineDom: () => {}, refreshTimelineHead: () => {},
     setReplayLiveUi: (on) => { S.replayLive = on; },
     ensureGrant: async () => ({url: 'live.m3u8'}), hlsFromGrant: (g) => g.url,
@@ -63,7 +67,9 @@ function harness() {
   context.loadReplayData = async () => { refreshes++; };
   return { S, video, poster, toggle, context, run, dataLoad,
     frame: () => { const fn = raf; raf = null; fn?.(999999); },
-    refreshes: () => refreshes };
+    refreshes: () => refreshes,
+    advance: (ms) => { now += ms; for (const [id, timer] of [...timers]) if (now - timer.at >= timer.ms && timers.has(id)) { if (!timer.repeat) timers.delete(id); else timer.at = now; timer.fn(); } },
+    timers };
 }
 const A = {id: 'A', start: 100000, end: 110000};
 const B = {id: 'B', start: 110500, end: 120500};
@@ -74,6 +80,7 @@ async function start(h, segs = [A, B]) {
   h.video.meta();
 }
 
+if (require.main === module) {
 test('ended A selects chronological B from unsorted data and skips a small gap', async () => {
   const h = harness();
   await start(h, [C, A, B]);
@@ -169,7 +176,7 @@ test('event clip and event recording fallback stay self-contained', async () => 
     h.context.api.get = async () => clip;
     await h.context.playReplaySource(); h.video.meta();
     h.video.currentTime += 1; h.context.tickReplay(); h.frame();
-    assert.equal(h.S.replayAt, 101000);
+    assert.equal(h.S.replayAt, clip.recording_id ? 103000 : 101000);
     h.video.end(); await flush();
     assert.equal(h.S.replayPlaying, false);
     assert.equal(h.refreshes(), 0);
@@ -248,3 +255,6 @@ test('old live HLS failure and success callbacks leave a new historical seek int
   assert.equal(h.video.hidden, hidden);
   assert.equal(h.video.src, src);
 });
+
+}
+module.exports = { harness, A, B, C, start, flush };

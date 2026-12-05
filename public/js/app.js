@@ -283,31 +283,41 @@ function fmtClockMs(ms) {
 }
 
 async function loadMe() {
-  S.me = await api.get("/api/me").catch(() => api.get("/api/auth/me"));
+  const account = S._accountGen;
+  const me = await api.get("/api/me").catch(() => api.get("/api/auth/me"));
+  if (S._accountGen === account) S.me = me;
 }
 async function loadCameras() {
-  S.cameras = asList(await api.get("/api/cameras"), ["cameras"]);
+  const account = S._accountGen;
+  const cameras = asList(await api.get("/api/cameras"), ["cameras"]);
+  if (S._accountGen !== account) return;
+  S.cameras = cameras;
   if (!S.selected && S.cameras[0]) S.selected = camId(S.cameras[0]);
 }
 async function loadUnread(force = false) {
+  const account = S._accountGen;
   if (!force && S._unreadAt && Date.now() - S._unreadAt < 8000) return S.unread;
   try {
     const d = await api.get("/api/events/unread-count");
+    if (S._accountGen !== account) return;
     S.unread = Number(d?.count ?? d?.unread ?? d ?? 0);
-  } catch { S.unread = 0; }
+  } catch { if (S._accountGen !== account) return; S.unread = 0; }
   S._unreadAt = Date.now();
   return S.unread;
 }
 async function loadAlerts() {
+  const account = S._accountGen;
   try {
     const sc = S.pack.selfCheck || await api.get("/api/system/self-check");
+    if (S._accountGen !== account) return;
     S.pack.selfCheck = sc;
     S.alerts = asList(sc, ["findings", "issues", "alerts"]);
     if (!S.alerts.length && Array.isArray(sc?.findings)) S.alerts = sc.findings;
-  } catch { S.alerts = []; }
+  } catch { if (S._accountGen === account) S.alerts = []; }
 }
 
 async function loadShellPack(force = false) {
+  const account = S._accountGen;
   if (!force && S._packAt && Date.now() - S._packAt < 15000) return;
   const [metrics, space, status, selfCheck] = await Promise.all([
     api.get("/api/system/metrics").catch(() => S.pack.metrics),
@@ -315,6 +325,7 @@ async function loadShellPack(force = false) {
     api.get("/api/system/status").catch(() => S.pack.status),
     api.get("/api/system/self-check").catch(() => S.pack.selfCheck),
   ]);
+  if (S._accountGen !== account) return;
   S.pack = { ...S.pack, metrics, space, status, selfCheck };
   S._packAt = Date.now();
   S.alerts = asList(selfCheck, ["findings", "issues", "alerts"]);
@@ -349,9 +360,10 @@ function findingHtml(list) {
 }
 
 async function loadTripwires() {
+  const account = S._accountGen;
   if (Array.isArray(S.tripwires)) return S.tripwires;
-  try { S.tripwires = asList(await api.get("/api/tripwires"), ["tripwires"]); }
-  catch { S.tripwires = []; }
+  try { const list = asList(await api.get("/api/tripwires"), ["tripwires"]); if (S._accountGen !== account) return []; S.tripwires = list; }
+  catch { if (S._accountGen === account) S.tripwires = []; }
   return S.tripwires;
 }
 
@@ -382,16 +394,19 @@ function extraLooksEmpty(e) {
 }
 
 async function hydrateEventExtras(list) {
+  const account = S._accountGen;
   if (!list?.length) return list;
   const missing = list.filter((e) => extraLooksEmpty(e) && !S.eventExtra[e.id]).slice(0, 16);
   if (missing.length) {
     await Promise.all(missing.map(async (e) => {
       try {
         const d = await api.get(`/api/events/${encodeURIComponent(e.id)}`);
+        if (S._accountGen !== account) return;
         if (d) S.eventExtra[e.id] = parseExtra(d);
       } catch {}
     }));
   }
+  if (S._accountGen !== account) return;
   for (const e of list) {
     const cached = S.eventExtra[e.id];
     if (cached && typeof cached === "object") e.extra = { ...parseExtra(e), ...cached };
@@ -400,6 +415,7 @@ async function hydrateEventExtras(list) {
 }
 
 async function loadRecentEvents(force = false) {
+  const account = S._accountGen;
   if (!force && S.recent.length && Date.now() - (S._recentAt || 0) < 10000) return S.recent;
   let list = [];
   try { list = eventList(await api.get("/api/events/recent", { limit: 80 })); } catch {}
@@ -408,8 +424,10 @@ async function loadRecentEvents(force = false) {
   } else if (list.some(extraLooksEmpty)) {
     try { mergeEventExtras(list, eventList(await api.get("/api/events", { limit: 80 }))); } catch {}
   }
+  if (S._accountGen !== account) return;
   await loadTripwires();
   if (list.some(extraLooksEmpty)) await hydrateEventExtras(list);
+  if (S._accountGen !== account) return;
   const incoming = list.sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
   const seen = new Set(incoming.map((e) => String(e.id)));
   const pending = (S.recent || []).filter((e) => e && e.id != null && !seen.has(String(e.id)) && S._liveSeen?.has(String(e.id)));
@@ -908,17 +926,19 @@ function grantFresh(g) {
 }
 
 async function ensureGrant(id, force = false) {
+  const account = S._accountGen;
   const cur = S.grants && S.grants[id];
   if (!force && grantFresh(cur)) return cur;
   S._grantWait = S._grantWait || {};
   if (!force && S._grantWait[id]) return S._grantWait[id];
   const p = api.post(`/api/cameras/${encodeURIComponent(id)}/live-grant`, {}).then((g) => {
     S.grants = S.grants || {};
+    if (S._accountGen !== account) return;
     S.grants[id] = g;
     delete S._grantWait[id];
     return g;
   }).catch((err) => {
-    delete S._grantWait[id];
+    if (S._accountGen === account && S._grantWait[id] === p) delete S._grantWait[id];
     throw err;
   });
   S._grantWait[id] = p;
@@ -1379,24 +1399,34 @@ function bindMosaic(opts = {}) {
   startLiveWatch();
 }
 
+const snapshotRequests = new Map();
+function cancelSnapshots() {
+  for (const req of snapshotRequests.values()) { clearTimeout(req.timer); req.controller.abort(); }
+  snapshotRequests.clear();
+  S._snapBlobs = {};
+}
 function startSnapRefresh() {
   if (S._snapTimer) return;
   const last = S._snapBlobs || (S._snapBlobs = {});
   const tick = () => {
     if (document.hidden || !document.body.classList.contains("yk-home") || document.body.classList.contains("tile-fs")) return;
-    const idle = $$(".mtile").filter((tile) => !isTilePlaying(tile));
-    if (!idle.length) return;
-    idle.forEach((tile) => {
-      const img = $("img", tile);
-      const id = tile.dataset.id;
-      if (!img || !id) return;
-      api.blob(`/api/cameras/${encodeURIComponent(id)}/snapshot`).then((r) => {
-        if (!r?.blob || !img.isConnected) return;
+    $$(".mtile").filter((tile) => !isTilePlaying(tile)).forEach((tile) => {
+      const img = $("img", tile), id = tile.dataset.id;
+      if (!img || !id || snapshotRequests.has(id)) return;
+      const account = S._accountGen;
+      const req = { controller: new AbortController(), timer: 0 };
+      snapshotRequests.set(id, req);
+      req.timer = setTimeout(() => req.controller.abort(), 10000);
+      api.blob("/api/cameras/" + encodeURIComponent(id) + "/snapshot", undefined, { signal: req.controller.signal, timeoutMs: 10000 }).then((r) => {
+        if (snapshotRequests.get(id) !== req || req.controller.signal.aborted || account !== S._accountGen || !r?.blob || !img.isConnected || !document.body.classList.contains("yk-home")) return;
         const prev = last[id];
         img.src = blobUrl(r.blob);
         last[id] = img.src;
-        if (prev && prev.startsWith("blob:")) URL.revokeObjectURL(prev);
-      }).catch(() => {});
+        if (prev && prev.startsWith("blob:")) { URL.revokeObjectURL(prev); blobs.delete(prev); }
+      }).catch(() => {}).finally(() => {
+        clearTimeout(req.timer);
+        if (snapshotRequests.get(id) === req) snapshotRequests.delete(id);
+      });
     });
   };
   S._snapTimer = setInterval(tick, 4000);
@@ -2018,12 +2048,16 @@ function paintOverlay(wrap, img, cv, ev, track) {
 }
 
 async function loadEventTrack(ev) {
+  const account = S._accountGen, renderGen = S._renderGen;
+  const trackGen = S._trackGen = (S._trackGen || 0) + 1;
+  const current = () => S._accountGen === account && S._renderGen === renderGen && S._trackGen === trackGen;
   S.eventTrack = null;
   if (!ev?.id || !feat("events", "tracks")) return;
   try {
     const d = await api.get(`/api/events/${ev.id}/track`);
+    if (!current()) return;
     S.eventTrack = d?.points ? d : (d?.track || d);
-  } catch { S.eventTrack = null; }
+  } catch { if (current()) S.eventTrack = null; }
 }
 
 function bindEventOverlay(rootEl = document) {
@@ -2144,9 +2178,9 @@ function panTlTo(ms, mode = "center") {
 async function loadReplayData({ force = false } = {}) {
   ensureTlWindow();
   if (!S.replayCam && S.cameras[0]) S.replayCam = camId(S.cameras[0]);
-  const cam = S.replayCam;
+  const cam = S.replayCam, account = S._accountGen;
   const dataGen = S._replayDataGen = (S._replayDataGen || 0) + 1;
-  const current = () => S.replayCam === cam && S._replayDataGen === dataGen;
+  const current = () => S._accountGen === account && S.replayCam === cam && S._replayDataGen === dataGen;
   const startDate = fmtDay(S.tlStart);
   const endDate = fmtDay(S.tlEnd);
   const segKey = `${S.replayCam}|${startDate}|${endDate}`;
@@ -2484,11 +2518,11 @@ function systemPage(pack) {
     body = `${findingHtml(S.alerts)}<div class="grid-2">
       <div class="sheet"><h3 style="margin-top:0">运行时</h3>
         <p>推理 ${esc(st.inference || "—")} · 解码 ${esc(st.decode || "—")}<br>
-        CPU ${esc(metrics.cpu_pct ?? 18)}% · 内存 ${esc(metrics.rss_mb ?? 1240)} MB</p>
+        CPU ${esc(metrics.cpu_pct ?? "—")}% · 内存 ${esc(metrics.rss_mb ?? "—")} MB</p>
         <p class="tiny muted">${SLOGAN}</p></div>
       <div class="sheet"><h3 style="margin-top:0">服务</h3>
-        ${(pack.services?.services || [{ name: "api" }, { name: "detection" }]).map((s) =>
-          `<div class="flex" style="margin:6px 0"><i class="dot on"></i>${esc(s.name)}<div class="grow"></div>
+        ${(pack.services?.services || []).map((s) =>
+          `<div class="flex" style="margin:6px 0"><i class="dot ${s.running === true || s.status === "running" ? "on" : "off"}"></i>${esc(s.name)}<div class="grow"></div>
             <button class="btn sm" data-act="restart" data-name="${esc(s.name)}">重启</button></div>`).join("")}</div>
     </div>`;
   } else if (S.sysTab === "cameras") {
@@ -2580,6 +2614,8 @@ function modalHtml(kind, ctx = {}) {
   if (kind === "enroll") {
     return `<div class="modal-bg" data-act="close-modal"><form class="modal" data-act="do-enroll">
       <h3>录入</h3>
+      <label class="field"><span>照片（宠物请使用裁好的照片）</span><input name="image" type="file" accept="image/*" required /></label>
+      ${S.identityTab === "pets" ? '<label class="field"><span>物种</span><select name="species"><option value="cat">猫</option><option value="dog">狗</option><option value="bird">鸟</option></select></label>' : ""}
       <label class="field"><span>名称</span><input name="name" required /></label>
       <div class="flex" style="justify-content:flex-end"><button type="button" class="btn" data-act="close-modal">取消</button>
         <button class="btn primary" type="submit">保存</button></div>
@@ -2649,6 +2685,7 @@ function closeEventPop() {
 }
 
 async function showEventPop(id) {
+  const account = S._accountGen;
   if (!id) return;
   let ev = S.recent.find((x) => String(x.id) === String(id)) || S.events.find((x) => String(x.id) === String(id));
   try {
@@ -2656,14 +2693,19 @@ async function showEventPop(id) {
     if (d) {
       const n = normEvent(d);
       ev = { ...(ev || {}), ...n, extra: { ...parseExtra(ev), ...parseExtra(n) } };
+      if (S._accountGen !== account) return;
       S.eventExtra[n.id] = parseExtra(ev);
     }
   } catch {}
   if (!ev) return;
+  if (S._accountGen !== account) return;
   await markEventRead(id);
+  if (S._accountGen !== account) return;
   ev.unread = false;
+  if (S._accountGen !== account) return;
   S.eventPop = ev;
   await loadEventTrack(ev);
+  if (S._accountGen !== account) return;
   zoomMap.delete("evpop");
   $("#evpop")?.remove();
   root.insertAdjacentHTML("beforeend", eventPopHtml(ev));
@@ -2763,6 +2805,7 @@ async function playReplayLive(video, poster, cam, valid) {
   if (!url) return false;
   video.volume = mediaVolume();
   attachHls(video, url, "replay", !!aacUrl, {
+    shouldPlay: () => S.replayPlaying,
     onPlay: () => { if (!valid()) return; video.hidden = false; if (poster) poster.hidden = true; },
     onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); },
   });
@@ -2770,6 +2813,7 @@ async function playReplayLive(video, poster, cam, valid) {
     const aac = $("#rp-aac") || video;
     if (aac !== video) {
       attachHls(aac, aacUrl, "replay-aac", false, {
+        shouldPlay: () => S.replayPlaying,
         needVideo: false,
         onFail: () => {
           if (!valid()) return;
@@ -2809,42 +2853,77 @@ function replayStopped() {
   refreshTimelineHead();
 }
 
-function bindReplayMedia(video, gen, { seg = null, base = S.replayAt, offset = 0 } = {}) {
+function bindReplayMedia(video, gen, { seg = null, base = S.replayAt, offset = 0, mediaBase = null, endSec = null, recover = null, deferReady = false } = {}) {
   replayMedia?.cleanup();
-  const cam = S.replayCam;
-  const eventId = S.replayEventId;
+  const cam = S.replayCam, eventId = S.replayEventId;
+  let disposed = false, lastTime = video.currentTime, lastProgress = Date.now(), started = Date.now();
   const ctx = {
-    video, seg, base, ready: false, advancing: false, refreshed: false,
-    valid: () => S.playGen === gen && S.replayCam === cam && !S.replayLive &&
+    video, seg, base, ready: false, advancing: false, refreshed: false, terminal: false,
+    valid: () => !disposed && S.playGen === gen && S.replayCam === cam && !S.replayLive &&
       S.replayEventId === eventId && $("#rp-video") === video,
-    cleanup: () => {
+    detach: () => {
+      clearInterval(watchdog);
       video.removeEventListener("loadedmetadata", onMeta);
       video.removeEventListener("ended", onEnded);
+      video.removeEventListener("error", onError);
+      video.removeEventListener("timeupdate", onTime);
     },
+    cleanup: () => { disposed = true; ctx.detach(); },
+  };
+  const finish = () => {
+    if (!ctx.valid() || ctx.advancing || ctx.terminal) return;
+    if (ctx.ready) S.replayAt = ctx.base + video.currentTime * 1000;
+    if (seg) void advanceReplaySegment(ctx);
+    else { ctx.terminal = true; video.pause(); replayStopped(); }
   };
   const onMeta = () => {
     if (!ctx.valid()) return;
     seekVideo(video, offset);
-    ctx.base = seg ? seg.start : base - video.currentTime * 1000;
-    ctx.ready = true;
+    ctx.base = seg ? seg.start : mediaBase != null ? mediaBase : base - video.currentTime * 1000;
+    ctx.ready = !deferReady;
+    lastTime = video.currentTime; lastProgress = Date.now();
     applySpeed(video);
     if (S.replayPlaying) video.play().catch(() => {});
     else video.pause();
   };
-  const onEnded = () => {
-    if (!ctx.valid() || ctx.advancing || !video.ended) return;
-    if (ctx.ready) S.replayAt = ctx.base + video.currentTime * 1000;
-    if (seg) void advanceReplaySegment(ctx);
-    else replayStopped();
+  const onEnded = () => { if (video.ended) finish(); };
+  const onError = () => {
+    if (!ctx.valid() || ctx.terminal || ctx.advancing) return;
+    ctx.terminal = true;
+    if (recover) void recover(ctx.ready ? video.currentTime : offset, ctx);
+    else { video.pause(); replayStopped(); if (typeof toast === "function") toast("录像播放失败，请重新选择时间", "bad"); }
   };
+  const onTime = () => {
+    if (ctx.valid() && endSec != null && ctx.ready && video.currentTime >= endSec) {
+      video.currentTime = endSec; finish();
+    }
+  };
+  const watchdog = setInterval(() => {
+    if (!ctx.valid() || ctx.terminal || ctx.advancing) return;
+    const now = Date.now();
+    if (!S.replayPlaying || video.seeking || (typeof document !== "undefined" && document.hidden)) {
+      started = lastProgress = now; lastTime = video.currentTime; return;
+    }
+    onTime();
+    if (Math.abs(video.currentTime - lastTime) > 0.03) { lastTime = video.currentTime; lastProgress = now; }
+    const nearEnd = ctx.ready && Number.isFinite(video.duration) && video.duration > 0 && video.currentTime >= video.duration - 0.5;
+    if (nearEnd && now - lastProgress >= 2000) finish();
+    else if ((!ctx.ready && now - started >= 10000) || (ctx.ready && now - lastProgress >= 12000)) onError();
+  }, 1000);
   video.addEventListener("loadedmetadata", onMeta, { once: true });
   video.addEventListener("ended", onEnded);
+  video.addEventListener("error", onError);
+  video.addEventListener("timeupdate", onTime);
   replayMedia = ctx;
   return { ctx, onMeta };
 }
 
+function replayDeadline(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("录像请求超时")), ms); })]).finally(() => clearTimeout(timer));
+}
 async function advanceReplaySegment(ctx) {
-  if (!ctx.valid() || ctx.advancing) return;
+  if (!ctx.valid() || ctx.advancing || ctx.terminal) return;
   ctx.advancing = true;
   const nextSegment = () => (S.replaySegs || [])
     .filter((s) => s.id && String(s.id) !== String(ctx.seg.id) &&
@@ -2854,12 +2933,13 @@ async function advanceReplaySegment(ctx) {
     let next = nextSegment();
     if (!next && !ctx.refreshed) {
       ctx.refreshed = true;
-      await loadReplayData({ force: true });
+      S.tlEnd = Math.max(S.tlEnd, ctx.seg.end + 86400000);
+      await replayDeadline(loadReplayData({ force: true }), 12000);
       if (!ctx.valid()) return;
       next = nextSegment();
     }
     if (!ctx.valid()) return;
-    if (!next) { replayStopped(); return; }
+    if (!next) { ctx.terminal = true; replayStopped(); return; }
     S.replayAt = next.start;
     S.replayEventId = null;
     // Identity selection avoids SEG_EDGE_MS selecting the ended segment again.
@@ -2868,30 +2948,61 @@ async function advanceReplaySegment(ctx) {
     refreshTimelineDom();
     if (S.replayPlaying) tickReplay();
   } catch {
-    if (ctx.valid()) replayStopped();
+    if (ctx.valid()) { ++S._replayDataGen; ctx.terminal = true; replayStopped(); if (typeof toast === "function") toast("后续录像加载失败，请重试", "bad"); }
   } finally {
     ctx.advancing = false;
   }
 }
 
-async function playRecording(video, poster, recId, seekSec, seg = null) {
-  const url = "/api/recordings/" + encodeURIComponent(recId) + "/download";
-  const same = video.getAttribute("src") === url;
-  const gen = S.playGen;
-  if (!same) stopPlayer("replay");
-  const { onMeta } = bindReplayMedia(video, gen, { seg, offset: seekSec });
-  video.hidden = false;
-  if (poster) poster.hidden = true;
-  unmuteReplay(video);
-  applySpeed(video);
-  if (same && video.readyState >= 1) {
-    video.removeEventListener("loadedmetadata", onMeta);
-    onMeta();
-  } else {
-    video.src = url;
-    video.load();
-  }
-  players.set("replay", { hls: null, video, url });
+async function playRecording(video, poster, recId, seekSec, seg = null, bounds = {}) {
+  const gen = S.playGen, cam = S.replayCam, eventId = S.replayEventId;
+  const valid = () => S.playGen === gen && S.replayCam === cam && S.replayEventId === eventId && !S.replayLive && $("#rp-video") === video;
+  const local = "/api/recordings/" + encodeURIComponent(recId) + "/download";
+  let triedUrl = false;
+  const fail = () => {
+    if (!valid()) return;
+    video.pause(); replayStopped();
+    showPoster(poster, cam);
+    if (typeof toast === "function") toast("录像加载失败，已停止；请选择时间重试", "bad");
+  };
+  const fallback = async (offset, old) => {
+    if (!valid()) return;
+    if (triedUrl) { fail(); return; }
+    triedUrl = true;
+    let timer;
+    try {
+      const info = await Promise.race([
+        api.get("/api/recordings/" + encodeURIComponent(recId) + "/url"),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("录像地址超时")), 8000); }),
+      ]);
+      if (!valid() || replayMedia !== old) return;
+      const url = info?.url || info?.hls_url;
+      if (!url || url === local) { fail(); return; }
+      install(url, offset);
+    } catch { if (valid() && replayMedia === old) fail(); }
+    finally { clearTimeout(timer); }
+  };
+  const install = (url, offset) => {
+    if (!valid()) return;
+    const same = video.getAttribute("src") === url;
+    replayMedia?.cleanup();
+    if (!same) stopPlayer("replay");
+    const hls = String(url).includes(".m3u8");
+    const { ctx, onMeta } = bindReplayMedia(video, gen, { seg, offset, ...bounds, deferReady: hls, recover: fallback });
+    video.hidden = false;
+    if (poster) poster.hidden = true;
+    unmuteReplay(video); applySpeed(video);
+    if (hls) {
+      attachHls(video, url, "replay", false, { startAt: offset, shouldPlay: () => S.replayPlaying,
+        onPlay: () => { if (!ctx.valid()) return; ctx.ready = true; applySpeed(video); if (!S.replayPlaying) video.pause(); },
+        onFail: () => ctx.valid() && fallback(ctx.ready ? video.currentTime : offset, ctx) });
+    } else {
+      if (same && video.readyState >= 1) { video.removeEventListener("loadedmetadata", onMeta); onMeta(); }
+      else { video.src = url; video.load(); }
+      players.set("replay", { hls: null, video, url });
+    }
+  };
+  install(local, seekSec);
   return true;
 }
 
@@ -2942,7 +3053,10 @@ async function playReplaySource(retry = true) {
         return;
       }
       if (clip?.recording_id) {
-        await playRecording(video, poster, clip.recording_id, (clip.seek_ms || 0) / 1000);
+        const actual = S.replaySegs.find((s) => String(s.id) === String(clip.recording_id));
+        const mediaBase = actual?.start ?? (clip.event_start_ms != null ? t - Number(clip.event_start_ms) : t - Number(clip.seek_ms || 0));
+        await playRecording(video, poster, clip.recording_id, (clip.seek_ms || 0) / 1000, null,
+          { mediaBase, endSec: clip.end_ms != null ? Number(clip.end_ms) / 1000 : null });
         return;
       }
     } catch {}
@@ -2951,35 +3065,8 @@ async function playReplaySource(retry = true) {
 
   const hit = segAt(t);
   if (hit?.seg?.id) {
-    try {
-      await playRecording(video, poster, hit.seg.id, hit.offset, hit.seg);
-      return;
-    } catch {}
-    try {
-      const info = await api.get(`/api/recordings/${hit.seg.id}/url`);
-      if (!valid()) return;
-      const url = info?.url || info?.hls_url || "";
-      if (url) {
-        stopPlayer("replay");
-        if (String(url).includes(".m3u8")) {
-          bindReplayMedia(video, gen, { seg: hit.seg, offset: hit.offset });
-          attachHls(video, url, "replay", false, { startAt: hit.offset });
-          video.hidden = false;
-          if (poster) poster.hidden = true;
-          return;
-        }
-        bindReplayMedia(video, gen, { seg: hit.seg, offset: hit.offset });
-        video.src = url;
-        video.hidden = false;
-        if (poster) poster.hidden = true;
-        unmuteReplay(video);
-        applySpeed(video);
-        if (S.replayPlaying) video.play().catch(() => {});
-        video.load();
-        players.set("replay", { hls: null, video, url });
-        return;
-      }
-    } catch {}
+    await playRecording(video, poster, hit.seg.id, hit.offset, hit.seg);
+    return;
   }
 
   try {
@@ -2990,7 +3077,7 @@ async function playReplaySource(retry = true) {
       if (url) {
         const behind = Math.max(0, Number(lr.seconds_behind_live) || Math.round((Date.now() - t) / 1000));
         const { ctx } = bindReplayMedia(video, gen);
-        ctx.cleanup();
+        ctx.detach();
         const anchor = () => {
           if (!valid()) return;
           ctx.base = t - video.currentTime * 1000;
@@ -2999,8 +3086,10 @@ async function playReplaySource(retry = true) {
           if (!S.replayPlaying) video.pause();
         };
         video.addEventListener("playing", anchor, { once: true });
-        ctx.cleanup = () => video.removeEventListener("playing", anchor);
+        const cleanup = ctx.cleanup;
+        ctx.cleanup = () => { cleanup(); video.removeEventListener("playing", anchor); };
         attachHls(video, url, "replay", false, {
+          shouldPlay: () => S.replayPlaying,
           secondsBehind: behind,
           onFail: () => {
             if (!valid()) return;
@@ -3056,14 +3145,12 @@ const frame = () => $("#frame") || root;
 function enterDemo() {
   api.setDemo(true);
   api.setToken("demo-token");
-  S.me = null;
-  S.cameras = [];
+  clearAccountState();
 }
 function enterApp() {
   localStorage.setItem(FIRST_KEY, "1");
   persistAddons();
-  S.me = null;
-  S.cameras = [];
+  clearAccountState();
 }
 function formData(el) { return Object.fromEntries(new FormData(el).entries()); }
 function showGateError(form, message) {
@@ -3097,13 +3184,38 @@ async function submitGate(form) {
   }
 }
 
+function clearAccountState() {
+  S._accountGen = (S._accountGen || 0) + 1;
+  S._renderGen = (S._renderGen || 0) + 1;
+  resetReplayMedia();
+  cancelSnapshots();
+  stopLiveEvents();
+  closeEventPop();
+  syncModal(null);
+  Object.assign(S, { me: null, license: null, cameras: [], selected: null, q: "", evCam: "", evType: "",
+    event: null, events: [], recent: [], eventPop: null, eventTrack: null, eventExtra: {}, tripwires: null,
+    replayCam: "", replayAt: 0, replayEventId: null, replaySegs: [], replayAllEvents: [], replayEvents: [],
+    replayPlaying: false, replayLive: false, grants: {}, pack: {}, alerts: [], logs: [], unread: 0,
+    _grantWait: {}, _snapBlobs: {}, exportJob: null, _segCache: null, _replayEvAt: 0, _packAt: 0, _recentAt: 0, _unreadAt: 0, _liveSeen: new Set(), tlStart: 0, tlEnd: 0 });
+  S._replayDataGen = (S._replayDataGen || 0) + 1;
+  zoomMap.clear();
+}
+function syncModal(modal = S.modal) {
+  S.modal = modal;
+  $$(".modal-bg", root).forEach((el) => el.remove());
+  if (modal) root.insertAdjacentHTML("beforeend", modalHtml(modal.kind, modal.ctx));
+}
+function renderCurrent(gen, route) { return S._renderGen === gen && S.route === route; }
 async function render() {
+  const gen = S._renderGen = (S._renderGen || 0) + 1;
+  const current = () => S._renderGen === gen;
   const parsed = parseHash();
   const prevRoute = S.route;
   S.route = parsed.parts[0] || "home";
   const enteringHome = S.route === "home" || S.route === "live";
   const stayHome = enteringHome && (prevRoute === "home" || prevRoute === "live") && mosaicAlive();
   if (!enteringHome) {
+    cancelSnapshots();
     document.body.classList.remove("yk-home", "tile-fs");
     $("#home-keep .protect")?.classList.remove("tile-fs");
     $$("#home-keep .mtile.is-fs").forEach((el) => el.classList.remove("is-fs"));
@@ -3124,6 +3236,7 @@ async function render() {
     stopLiveEvents();
     discardMosaic();
     stopAllPlayers();
+    clearAccountState();
     await renderGate();
     return;
   }
@@ -3137,6 +3250,8 @@ async function render() {
     ].filter(Boolean));
   } catch (e) {
     if (e.status === 401) {
+      if (!current()) return;
+      clearAccountState();
       api.setToken(""); api.setDemo(false);
       discardMosaic();
       stopAllPlayers();
@@ -3147,6 +3262,7 @@ async function render() {
     toast(e.message || "加载失败", "bad");
   }
 
+  if (!current()) return;
   if (S.route === "home" || S.route === "live") await renderHome();
   else if (S.route === "addons") frame().innerHTML = addonsPage();
   else if (S.route === "events") {
@@ -3174,8 +3290,10 @@ async function render() {
     else await renderSystem();
   } else await renderHome();
 
-  if (S.modal) root.insertAdjacentHTML("beforeend", modalHtml(S.modal.kind, S.modal.ctx));
+  if (!current()) return;
+  syncModal();
   await hydrate(root);
+  if (!current()) return;
   bindClock();
   applyMediaVolume();
   wipeBlobs();
@@ -3183,6 +3301,8 @@ async function render() {
 }
 
 async function renderGate() {
+  const renderGen = S._renderGen, renderRoute = S.route;
+  const current = () => renderCurrent(renderGen, renderRoute);
   let kind = "login";
   let extra = {};
   if (!api.demo) {
@@ -3201,6 +3321,7 @@ async function renderGate() {
       }
     } catch {}
   }
+  if (!current()) return;
   discardMosaic();
   frame().innerHTML = gateView(kind, extra);
 }
@@ -3230,35 +3351,44 @@ async function renderHome() {
   bindMosaic();
 }
 async function renderEvents() {
-  let data = {};
-  try { data = await api.get("/api/events", { limit: 80, type: S.evType || undefined, camera: S.evCam || undefined, q: S.q || undefined }); } catch {}
-  S.events = eventList(data);
+  const gen = S._renderGen, route = S.route;
+  const current = () => renderCurrent(gen, route);
+  const { evCam, evType, q } = S;
+  let list;
+  try { list = eventList(await api.get("/api/events", { limit: 80, type: evType || undefined, camera: evCam || undefined, q: q || undefined })); }
+  catch { list = S.recent.filter((e) => (!evCam || String(e.camera_id) === String(evCam)) &&
+    (!evType || (e.event_type || e.type) === evType) && (!q || JSON.stringify(e).toLowerCase().includes(q.toLowerCase()))); }
+  if (!current()) return;
   await loadTripwires();
-  if (S.events.some(extraLooksEmpty)) await hydrateEventExtras(S.events);
-  if (!S.events.length && S.recent.length) {
-    S.events = S.recent.filter((e) => !S.evCam || String(e.camera_id) === String(S.evCam));
-  }
-  if (S.evCam) S.events = S.events.filter((e) => String(e.camera_id) === String(S.evCam));
-  if (!S.event || (S.evCam && String(S.event.camera_id) !== String(S.evCam))) S.event = S.events[0] || null;
+  if (list.some(extraLooksEmpty)) await hydrateEventExtras(list);
+  if (!current()) return;
+  S.events = list;
+  S.event = list.find((e) => String(e.id) === String(S.event?.id)) || list[0] || null;
+  S.eventTrack = null;
   if (S.event) await loadEventTrack(S.event);
+  if (!current()) return;
   frame().innerHTML = eventsPage();
   bindEventOverlay();
   const view = $("#ev-view");
   if (view) await hydrate(view);
+  if (!current()) return;
   bindEventOverlay();
   const rail = $(".ev-stage .rail");
   if (rail) hydrate(rail);
-  const evFrame = $("#ev-frame");
-  const st = zoomMap.get("ev");
+  const evFrame = $("#ev-frame"), st = zoomMap.get("ev");
   if (evFrame && st) viewZoom(evFrame, st);
 }
 async function renderReplay() {
+  const renderGen = S._renderGen, renderRoute = S.route;
+  const current = () => renderCurrent(renderGen, renderRoute);
   if (!S.replayCam && S.cameras[0]) S.replayCam = camId(S.cameras[0]);
   if (!S.replayAt) S.replayAt = Date.now();
   ensureTlWindow();
   await loadReplayData();
+  if (!current()) return;
   frame().innerHTML = replayPage();
   await hydrate(root);
+  if (!current()) return;
   await playReplaySource();
   if (S.replayPlaying) tickReplay();
   const stage = $("#rp-stage");
@@ -3266,42 +3396,48 @@ async function renderReplay() {
   if (stage && st) viewZoom(stage, st);
 }
 async function renderIds() {
+  const renderGen = S._renderGen, renderRoute = S.route;
+  const current = () => renderCurrent(renderGen, renderRoute);
   let people = [], pets = [], visits = [];
   try { people = asList(await api.get("/api/people", { status: "all" })); } catch {}
   try { pets = asList(await api.get("/api/pets")); } catch {}
   try { visits = asList(await api.get("/api/visits", { limit: 40 })); } catch {}
+  if (!current()) return;
   frame().innerHTML = idsPage(people, pets, visits);
   await hydrate(root);
 }
 async function renderTraining() {
+  const renderGen = S._renderGen, renderRoute = S.route;
+  const current = () => renderCurrent(renderGen, renderRoute);
   const pack = {};
   try { pack.jobs = await api.get("/api/training/jobs"); } catch {}
   try { pack.stats = await api.get("/api/training/annotations/stats"); } catch {}
   try { pack.models = await api.get("/api/tensorrt/models"); } catch {}
   try { pack.vlm = await api.get("/api/system/vlm/models"); } catch {}
+  if (!current()) return;
   frame().innerHTML = trainingPage(pack);
 }
 async function renderInteg() {
+  const renderGen = S._renderGen, renderRoute = S.route;
+  const current = () => renderCurrent(renderGen, renderRoute);
   const pack = {};
   try { pack.gb = await api.get("/api/gb28181/devices"); } catch {}
   try { pack.gbCfg = await api.get("/api/gb28181/config"); } catch {}
   try { pack.hk = await api.get("/api/homekit/cameras"); } catch {}
+  if (!current()) return;
   frame().innerHTML = integPage(pack);
 }
 async function renderSystem() {
-  const pack = {};
-  try { pack.status = await api.get("/api/system/status"); } catch {}
-  try { pack.metrics = await api.get("/api/system/metrics"); } catch {}
-  try { pack.users = await api.get("/api/users"); } catch {}
-  try { pack.space = await api.get("/api/storage/space"); } catch {}
-  try { pack.services = await api.get("/api/system/services"); } catch {}
-  try { S.license = await api.get("/api/license/status"); pack.license = S.license; } catch {}
-  if (S.sysTab === "logs") {
-    try {
-      const d = await api.get("/api/logs/api");
-      S.logs = asList(d, ["lines", "logs", "items"]).map((x) => typeof x === "string" ? x : (x.line || x.message || JSON.stringify(x)));
-    } catch { S.logs = []; }
-  }
+  const gen = S._renderGen, route = S.route, tab = S.sysTab;
+  const current = () => renderCurrent(gen, route) && S.sysTab === tab;
+  const pack = { status: S.pack.status, metrics: S.pack.metrics, space: S.pack.space };
+  const requests = tab === "overview" ? [["services", "/api/system/services"]] :
+    tab === "users" ? [["users", "/api/users"]] : tab === "license" ? [["license", "/api/license/status"]] :
+    tab === "logs" ? [["logs", "/api/logs/api"]] : [];
+  await Promise.all(requests.map(async ([key, url]) => { try { pack[key] = await api.get(url); } catch { pack[key] = null; } }));
+  if (!current()) return;
+  if (tab === "license") S.license = pack.license;
+  if (tab === "logs") S.logs = asList(pack.logs, ["lines", "logs", "items"]).map((x) => typeof x === "string" ? x : x.line || x.message || JSON.stringify(x));
   S.pack = { ...S.pack, ...pack };
   frame().innerHTML = systemPage(pack);
 }
@@ -3315,13 +3451,20 @@ root.addEventListener("submit", async (e) => {
     if (act === "gate-submit") { await submitGate(form); return; }
     if (act === "save-cam") {
       const d = formData(form);
-      const payload = { name: d.name, source_type: "rtsp", rtsp_main: d.rtsp_main || null, rtsp_sub: d.rtsp_sub || null, enabled: true };
+      const payload = { name: d.name, rtsp_main: d.rtsp_main || null, rtsp_sub: d.rtsp_sub || null };
+      if (!form.dataset.id) Object.assign(payload, { source_type: "rtsp", enabled: true });
       if (form.dataset.id) await api.put(`/api/cameras/${form.dataset.id}`, payload);
       else await api.post("/api/cameras", payload);
       S.modal = null; S.cameras = []; toast("已保存", "ok"); await loadCameras(); await render();
     }
     if (act === "save-user") { await api.post("/api/users", formData(form)); S.modal = null; toast("已创建", "ok"); await render(); }
-    if (act === "do-enroll") { S.modal = null; toast("已记录", "ok"); await render(); }
+    if (act === "do-enroll") {
+      const data = new FormData(form);
+      const pet = S.identityTab === "pets";
+      if (!pet) data.delete("species");
+      await api.request(pet ? "/api/pets" : "/api/people", { method: "POST", body: data });
+      syncModal(null); toast("已录入", "ok"); await render();
+    }
   } catch (ex) { toast(ex.message, "bad"); }
 });
 
@@ -3345,7 +3488,7 @@ root.addEventListener("click", async (e) => {
       stopLiveEvents();
       discardMosaic();
       stopAllPlayers();
-      api.logout(); S.me = null; S.cameras = []; S.recent = []; S.events = []; S._liveSeen = new Set(); go("/home"); await render(); return;
+      clearAccountState(); api.logout(); go("/home"); await render(); return;
     }
     if (act === "toggle-nav") {
       S.navOn = !S.navOn;
@@ -3485,6 +3628,7 @@ root.addEventListener("click", async (e) => {
       return;
     }
     if (act === "rp-toggle") {
+      if (replayMedia?.terminal && replayMedia.valid()) { replayStopped(); return; }
       S.replayPlaying = !S.replayPlaying;
       el.textContent = S.replayPlaying ? "暂停" : "播放";
       const video = $("#rp-video");
@@ -3560,7 +3704,7 @@ root.addEventListener("click", async (e) => {
       const cam = S.cameras.find((c) => camId(c) === el.dataset.id) || {};
       S.modal = { kind: "edit-cam", ctx: { cam } }; await render(); return;
     }
-    if (act === "close-modal") { S.modal = null; await render(); return; }
+    if (act === "close-modal") { if (el.classList.contains("modal-bg") && e.target !== el) return; syncModal(null); await render(); return; }
     if (act === "toggle-det") { await api.post(`/api/detection/toggle/${el.dataset.id}`, {}); S.cameras = []; await loadCameras(); await render(); return; }
     if (act === "ptz") return;
     if (act === "ptz-stop") await api.post(`/api/cameras/${el.dataset.id}/ptz/stop`, {});
@@ -3597,11 +3741,17 @@ root.addEventListener("click", async (e) => {
     if (act === "det-pause") { await api.post("/api/detection/pause-all", {}); toast("已暂停", "ok"); await render(); }
     if (act === "det-resume") { await api.post("/api/detection/resume-all", {}); toast("已恢复", "ok"); await render(); }
     if (act === "lic-refresh") { await api.post("/api/license/refresh", {}).catch(() => {}); toast("已刷新", "ok"); await render(); }
-    if (act === "gb-refresh") toast("已刷新目录", "ok");
-    if (act === "hk-toggle") toast("已切换 HomeKit", "ok");
-    if (act === "restart") toast(`已请求重启 ${el.dataset.name}`, "ok");
-    if (act === "convert") toast(`已排队 ${el.dataset.name}`, "ok");
-    if (act === "export-rec") toast("已创建导出", "ok");
+    if (act === "gb-refresh") { await api.post(`/api/gb28181/refresh`, {}); toast("已刷新目录", "ok"); await render(); }
+    if (act === "hk-toggle") { await api.post(`/api/homekit/cameras/${encodeURIComponent(el.dataset.id)}/toggle`, {}); toast("已切换 HomeKit", "ok"); await render(); }
+    if (act === "restart") { await api.post(`/api/system/services/${encodeURIComponent(el.dataset.name)}/restart`, {}); toast("已请求重启", "ok"); await render(); }
+    if (act === "convert") { await api.post(`/api/tensorrt/convert/${encodeURIComponent(el.dataset.name)}`, {}); toast("已排队", "ok"); await render(); }
+    if (act === "export-rec") {
+      const seg = segAt(S.replayAt)?.seg;
+      const start_ms = seg ? Math.max(seg.start, S.tlStart) : S.tlStart;
+      const end_ms = seg ? Math.min(seg.end, S.tlEnd) : Math.min(S.tlEnd, Date.now());
+      S.exportJob = await api.post("/api/recordings/export", { camera_id: S.replayCam, start_ms: Math.round(start_ms), end_ms: Math.round(end_ms) });
+      toast("已创建导出", "ok");
+    }
     if (act === "open-person" || act === "open-pet") toast("详情已打开（预览）", "");
   } catch (ex) { toast(ex.message, "bad"); }
 });

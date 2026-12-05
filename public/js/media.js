@@ -14,17 +14,18 @@ export function mediaVolume() {
 export function stopPlayer(key) {
   const p = players.get(key);
   if (!p) return;
+  players.delete(key);
+  p.cleanup?.();
   try { p.hls?.destroy(); } catch {}
   try { p.video.pause(); p.video.removeAttribute("src"); p.video.load(); } catch {}
-  players.delete(key);
 }
 
 export function stopAllPlayers() {
   for (const key of [...players.keys()]) stopPlayer(key);
 }
 
-export function playMedia(el, wantSound) {
-  if (!el) return;
+export function playMedia(el, wantSound, isCurrent = () => true) {
+  if (!el || !isCurrent()) return;
   el.volume = mediaVolume();
   el.muted = !wantSound;
   const p = el.play();
@@ -33,15 +34,18 @@ export function playMedia(el, wantSound) {
     return;
   }
   p.catch(() => {
+    if (!isCurrent()) return;
     el.muted = true;
     el.play().catch(() => {});
     if (el._ykUnmute) return;
     const unmute = () => {
       el._ykUnmute = null;
+      if (!isCurrent()) return;
       if (el.closest?.("#home-keep") && !document.body.classList.contains("yk-home")) return;
       el.muted = false;
       el.volume = mediaVolume();
       el.play().catch(() => {
+        if (!isCurrent()) return;
         el.muted = true;
         el.play().catch(() => {});
       });
@@ -65,18 +69,94 @@ export function applyMediaVolume(root = document) {
 export function attachHls(video, url, key, muted = true, extra = {}) {
   stopPlayer(key);
   if (!url || !video) return false;
+  const shouldPlay = typeof extra.shouldPlay === "function" ? extra.shouldPlay : () => true;
   video.muted = muted;
-  video.autoplay = true;
+  video.autoplay = false;
+  video.removeAttribute("autoplay");
   video.playsInline = true;
   video.setAttribute("playsinline", "");
-  video.setAttribute("autoplay", "");
   video.volume = mediaVolume();
   const behind = Number(extra.secondsBehind || 0);
   const startAt = Number(extra.startAt || 0);
-  const onPlay = extra.onPlay || (() => {});
-  const onFail = extra.onFail || (() => {});
   const needVideo = extra.needVideo !== false;
   const rec = { hls: null, video, url, live: !behind, source: extra.source || "" };
+  const timers = new Set();
+  const removers = [];
+  let disposed = false;
+  const active = () => !disposed && players.get(key) === rec;
+  const later = (fn, ms) => {
+    if (!active()) return;
+    const id = setTimeout(() => { timers.delete(id); if (active()) fn(); }, ms);
+    timers.add(id);
+  };
+  const listen = (name, fn) => {
+    const guarded = () => { if (active()) fn(); };
+    video.addEventListener(name, guarded);
+    removers.push(() => video.removeEventListener(name, guarded));
+  };
+  rec.cleanup = () => {
+    disposed = true;
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+    for (const remove of removers.splice(0)) remove();
+    if (video._ykUnmute) {
+      window.removeEventListener("pointerdown", video._ykUnmute);
+      video._ykUnmute = null;
+    }
+  };
+  players.set(key, rec);
+  let shown = false;
+  let failed = false;
+  let positioned = !(behind > 0 || startAt > 0);
+  let target = null;
+  let pendingSeek = false;
+  let started = false;
+  const fail = () => {
+    if (!active() || failed) return;
+    failed = true;
+    rec.cleanup();
+    try { rec.hls?.destroy(); } catch {}
+    extra.onFail?.();
+  };
+  const position = () => {
+    if (positioned) return true;
+    if (video.readyState < 1 || !video.seekable?.length) return false;
+    if (pendingSeek) {
+      if (video.seeking || Math.abs(video.currentTime - target) > 0.25) return false;
+      positioned = true;
+      return true;
+    }
+    const ranges = video.seekable;
+    const end = ranges.end(ranges.length - 1);
+    target = behind > 0 ? end - behind : startAt;
+    // Clamp to the nearest playable range, including discontinuities.
+    let nearest = null;
+    for (let i = 0; i < ranges.length; i++) {
+      const point = Math.max(ranges.start(i), Math.min(target, Math.max(ranges.start(i), ranges.end(i) - 0.05)));
+      if (nearest === null || Math.abs(point - target) < Math.abs(nearest - target)) nearest = point;
+    }
+    target = nearest;
+    try { video.currentTime = target; pendingSeek = true; } catch { return false; }
+    if (!video.seeking && Math.abs(video.currentTime - target) <= 0.25) positioned = true;
+    return positioned;
+  };
+  const check = () => {
+    if (!active()) return;
+    const ready = position();
+    if (!shouldPlay()) { video.pause(); started = false; }
+    else if (ready && !started) { started = true; playMedia(video, !muted, () => active() && shouldPlay()); }
+    if (shown || !ready || video.seeking || video.readyState < 2 || (needVideo && !video.videoWidth)) return;
+    if (shouldPlay() && video.paused) return;
+    shown = true;
+    if (needVideo) video.hidden = false;
+    extra.onPlay?.();
+  };
+  for (const event of ["loadedmetadata", "durationchange", "progress", "canplay", "loadeddata", "seeked", "playing"]) listen(event, check);
+  listen("error", fail);
+  const deadline = () => {
+    check();
+    if (!shown && shouldPlay()) fail();
+  };
   if (window.Hls && window.Hls.isSupported()) {
     const live = !behind;
     const hls = new window.Hls({
@@ -89,89 +169,39 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
       maxBufferLength: live ? 8 : 30,
       maxMaxBufferLength: live ? 16 : 60,
       backBufferLength: live ? 8 : 30,
-      maxBufferSize: live ? 6 * 1000 * 1000 : 30 * 1000 * 1000,
+      maxBufferSize: live ? 6000000 : 30000000,
     });
-    hls.loadSource(url);
-    hls.attachMedia(video);
-    let shown = false;
-    const failOnce = () => { if (!shown) { shown = true; onFail(); } };
-    const okOnce = () => { if (!shown) { shown = true; onPlay(); } };
-    const liveLooksReady = () => !needVideo || (video.videoWidth > 0 && video.readyState >= 2 && !video.paused);
-    const seekIntoStream = () => {
-      let target = null;
-      if (behind > 0) {
-        if (Number.isFinite(hls.liveSyncPosition)) target = hls.liveSyncPosition - behind;
-        else if (Number.isFinite(video.duration) && video.duration > 0) target = video.duration - behind;
-      } else if (startAt > 0) {
-        target = startAt;
-      }
-      if (target == null || !Number.isFinite(target)) return false;
-      if (Number.isFinite(video.duration) && video.duration > 0.4) target = Math.min(target, video.duration - 0.2);
-      try { video.currentTime = Math.max(0, target); } catch { return false; }
-      return true;
-    };
-    let seekTries = behind > 0 ? 6 : 1;
-    const trySeek = () => {
-      if (seekTries <= 0) return;
-      if (seekIntoStream()) seekTries = 0;
-      else seekTries -= 1;
-    };
-    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-      if (behind > 0) { try { hls.startLoad(-behind); } catch {} }
-      trySeek();
-      playMedia(video, !muted);
-      if (behind > 0) {
-        setTimeout(trySeek, 400);
-        setTimeout(trySeek, 1200);
-        setTimeout(trySeek, 2400);
-      }
-    });
-    hls.on(window.Hls.Events.LEVEL_LOADED, trySeek);
-    video.addEventListener("playing", () => {
-      let tries = needVideo ? 8 : 1;
-      const check = () => {
-        if (shown) return;
-        if (liveLooksReady()) okOnce();
-        else if (--tries > 0) setTimeout(check, 400);
-        else failOnce();
-      };
-      check();
-    }, { once: true });
-    video.addEventListener("error", failOnce);
-    hls.on(window.Hls.Events.ERROR, (_, d) => {
-      if (d?.fatal) { try { hls.destroy(); } catch {} failOnce(); }
-    });
-    setTimeout(() => {
-      if (shown) return;
-      if (liveLooksReady()) okOnce();
-      else failOnce();
-    }, needVideo ? 8000 : 6000);
     rec.hls = hls;
-    players.set(key, rec);
-    return true;
-  }
-  if (video.canPlayType("application/vnd.apple.mpegurl")) {
+    const on = (event, fn) => {
+      const guarded = (...args) => { if (active()) fn(...args); };
+      hls.on(event, guarded);
+      removers.push(() => hls.off(event, guarded));
+    };
+    on(window.Hls.Events.MANIFEST_PARSED, check);
+    on(window.Hls.Events.LEVEL_LOADED, check);
+    let recovered = false;
+    on(window.Hls.Events.ERROR, (_, data) => {
+      if (!data?.fatal) return;
+      if (!recovered && data.type === window.Hls.ErrorTypes?.MEDIA_ERROR) {
+        recovered = true;
+        try { hls.recoverMediaError(); return; } catch {}
+      }
+      fail();
+    });
+    hls.attachMedia(video);
+    hls.loadSource(url);
+  } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
     video.src = url;
-    playMedia(video, !muted);
-    let shown = false;
-    const failOnce = () => { if (!shown) { shown = true; onFail(); } };
-    const okOnce = () => { if (!shown) { shown = true; onPlay(); } };
-    video.addEventListener("playing", () => {
-      if (!needVideo || video.videoWidth > 0) {
-        if (needVideo) video.hidden = false;
-        okOnce();
-      } else failOnce();
-    }, { once: true });
-    video.addEventListener("error", failOnce, { once: true });
-    setTimeout(() => {
-      if (shown) return;
-      if (!needVideo || (video.videoWidth > 0 && !video.paused)) okOnce();
-      else failOnce();
-    }, 8000);
-    players.set(key, rec);
-    return true;
+  } else {
+    stopPlayer(key);
+    return false;
   }
-  return false;
+  // Bounded startup polling complements metadata/seekable events.
+  let polls = 0;
+  const startupPoll = () => { check(); if (!shown && ++polls < 40) later(startupPoll, 200); };
+  later(startupPoll, 200);
+  later(deadline, needVideo ? 8000 : 6000);
+  return true;
 }
 
 export function catchUpLive(p) {

@@ -114,22 +114,70 @@ export const api = {
     } else if (opts.body !== undefined) {
       init.body = opts.body;
     }
-    const r = await fetch(path, init);
-    if (opts.raw) return r;
-    const ct = r.headers.get("content-type") || "";
-    if (!ct.includes("json")) {
-      if (r.status === 204) return null;
-      if (!r.ok) throw new ApiError(r.status, await r.text());
-      return r;
+    const timed = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0;
+    const controller = timed ? new AbortController() : null;
+    const abort = () => { controller.abort(opts.signal.reason); cleanup(); };
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", abort);
+    };
+    init.signal = controller ? controller.signal : opts.signal;
+    if (controller) {
+      if (opts.signal?.aborted) abort();
+      else opts.signal?.addEventListener("abort", abort, { once: true });
+      if (!controller.signal.aborted) timer = setTimeout(() => {
+        controller.abort(new DOMException("Request timed out", "TimeoutError"));
+        cleanup();
+      }, opts.timeoutMs);
     }
-    const body = await r.json();
-    const { code, data, message } = unwrap(body);
-    const ok = r.ok && (code === undefined || code === 0 || code === 200);
-    if (!ok) {
-      if (r.status === 401 || code === 401) throw new ApiError(401, message || "未登录", data, code);
-      throw new ApiError(r.status, message || "请求失败", data, code);
+    let handedOff = false;
+    try {
+      const r = await fetch(path, init);
+      const ct = r.headers.get("content-type") || "";
+      if (opts.raw || (!ct.includes("json") && r.ok && r.status !== 204)) {
+        if (!controller || !r.body) return r;
+        // The deadline belongs to the body too, not just receipt of headers.
+        const reader = r.body.getReader();
+        const body = new ReadableStream({
+          async pull(stream) {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) { cleanup(); stream.close(); }
+              else stream.enqueue(chunk.value);
+            } catch (error) { cleanup(); stream.error(error); }
+          },
+          async cancel(reason) {
+            try { await reader.cancel(reason); } finally { cleanup(); }
+          },
+        }, { highWaterMark: 0 });
+        const wrapped = new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
+        handedOff = true;
+        return new Proxy(wrapped, {
+          get(target, prop) {
+            if (["url", "redirected", "type"].includes(prop)) return r[prop];
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      }
+      if (!ct.includes("json")) {
+        if (r.status === 204) return null;
+        if (!r.ok) throw new ApiError(r.status, await r.text());
+        // Non-JSON successful responses retain their existing Response contract.
+        return r;
+      }
+      const body = await r.json();
+      const { code, data, message } = unwrap(body);
+      const ok = r.ok && (code === undefined || code === 0 || code === 200);
+      if (!ok) {
+        if (r.status === 401 || code === 401) throw new ApiError(401, message || "未登录", data, code);
+        throw new ApiError(r.status, message || "请求失败", data, code);
+      }
+      return data === undefined ? body : data;
+    } finally {
+      if (!handedOff) cleanup();
     }
-    return data === undefined ? body : data;
   },
 
   get(path, query) {
@@ -148,9 +196,9 @@ export const api = {
     return this.request(path, { method: "DELETE", json });
   },
 
-  async blob(path, query) {
+  async blob(path, query, options = {}) {
     if (this.demo && this.mock) {
-      const data = await this.mock(qs(path, query), { method: "GET", raw: true });
+      const data = await this.mock(qs(path, query), { ...options, method: "GET", raw: true });
       if (data instanceof Response) {
         if (data.status === 204) return null;
         const stale = data.headers.get("X-Snapshot-Stale") === "1";
@@ -158,7 +206,7 @@ export const api = {
       }
       if (data?.blob) return data;
     }
-    const r = await this.request(qs(path, query), { raw: true });
+    const r = await this.request(qs(path, query), { ...options, raw: true });
     if (r && r.blob instanceof Blob) return r;
     if (r.status === 204) return null;
     if (!r.ok) throw new ApiError(r.status, await r.text());
@@ -190,7 +238,9 @@ export const api = {
     const wasDemo = this.demo;
     this.setToken("");
     this.setDemo(false);
-    if (t && !wasDemo) this.post("/api/auth/logout", {}).catch(() => {});
+    if (t && !wasDemo) this.request("/api/auth/logout", {
+      method: "POST", json: {}, headers: { Authorization: `Bearer ${t}` },
+    }).catch(() => {});
   },
 };
 
