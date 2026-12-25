@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const {createReplaySegmentTools} = require('../public/js/replay-segments.mjs');
 const source = fs.readFileSync(path.join(__dirname, '../public/js/app.js'), 'utf8');
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const flush = () => new Promise(setImmediate);
@@ -52,12 +53,14 @@ function harness() {
     aacHlsFromGrant: () => '', livePref: () => ({ source: '' }), fillAuthImg: async () => {},
     api: { get: async () => ({}) },
     ensureTlWindow: () => {}, fmtDay: (t) => String(Math.floor(t / 86400000)),
-    eachDay: () => ['day'], asList: (d) => d.segments || [], toMs: Number,
+    eachDay: () => ['day'], asList: (d) => d.segments || [], toMs: Number, createReplaySegmentTools,
     filterReplayEvents: () => {}, loadTripwires: async () => {}, extraLooksEmpty: () => false,
     hydrateEventExtras: async () => {}, eventList: (d) => d,
   });
   vm.runInContext('let replayTimer = 0; let replayMedia = null;\n' +
-    between('function parseSegs(', 'function eachDay(') +
+    'const replaySegmentTools = createReplaySegmentTools({asList, toMs, now: () => Date.now()});\n' +
+    'const parseSegs = replaySegmentTools.parseSegs; const segsMaxEnd = (segs = S.replaySegs) => replaySegmentTools.segsMaxEnd(segs); const segAt = (t, segs = S.replaySegs) => replaySegmentTools.segAt(t, segs);\n' +
+    between('function seekVideo(', 'function eachDay(') +
     between('async function loadReplayData(', 'function tlPct(') +
     between('function applySpeed(', 'async function jumpTlEvent(') +
     between('async function jumpReplay(', 'function eventPopHtml(') +
@@ -207,6 +210,17 @@ test('event entries ignore finite clips and continue past event endpoint into ne
       assert.equal(h.refreshes(), 0);
     }
   }
+});
+
+test('event jump force-refreshes an empty segment list before playing', async () => {
+  const h = harness(); const calls = [];
+  h.context.loadReplayData = async (options) => { calls.push(options); h.S.replaySegs = [A]; };
+  await h.context.jumpTlEvent({dataset: {eid: 'event', cam: 'cam-a', ms: String(A.start + 2000)}});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].force, true);
+  h.video.meta();
+  assert.equal(h.video.src, '/api/recordings/A/download');
+  assert.equal(h.video.currentTime, 2);
 });
 
 test('event selection and +5/-5/-15 manual seeks use the same file and correct offsets', async () => {

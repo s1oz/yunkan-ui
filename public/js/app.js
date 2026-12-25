@@ -13,6 +13,8 @@ import {
   players, stopPlayer, stopAllPlayers, playMedia, attachHls, catchUpLive,
   applyMediaVolume, setMediaVolumeGetter, mediaVolume,
 } from "./media.js";
+import { createEventIngress } from "./event-ingress.mjs";
+import { createReplaySegmentTools } from "./replay-segments.mjs";
 
 installMock(api);
 
@@ -597,18 +599,9 @@ function paintLiveEvent(ev) {
   }
 }
 
-async function acceptLiveEvent(raw) {
-  const ev = liveNorm(raw) || raw;
-  if (!ev?.id || knownEvent(ev.id)) return;
-  if (!S._liveSeen) S._liveSeen = new Set();
-  S._liveSeen.add(String(ev.id));
-  const full = await enrichLiveEvent(ev);
-  if (!S.recent.some((e) => String(e.id) === String(full.id))) {
-    S.recent.unshift(full);
-    if (S.recent.length > 80) S.recent.length = 80;
-  }
-  paintLiveEvent(full);
-}
+const acceptLiveEvent = createEventIngress({
+  state: S, normalize: liveNorm, known: knownEvent, enrich: enrichLiveEvent, paint: paintLiveEvent,
+});
 
 async function pullNewEvents() {
   if (!api.token || api.demo) return;
@@ -2078,53 +2071,10 @@ function bindEventOverlay(rootEl = document) {
   requestAnimationFrame(draw);
 }
 
-function parseSegs(data) {
-  let list = asList(data, ["segments", "recordings", "items"]);
-  if (!list.length && data?.channels) {
-    list = [];
-    for (const ch of asList(data.channels, ["channels"])) {
-      list.push(...asList(ch, ["recordings", "segments", "items"]));
-    }
-  }
-  return list.map((s) => {
-    let start = s.start_time || s.start || s.start_ms || s.begin;
-    let end = s.end_time || s.end || s.end_ms;
-    const dur = s.duration_ms != null ? Number(s.duration_ms) : Number(s.duration || s.durSec || 0) * 1000;
-    const startMs = toMs(start);
-    let endMs = toMs(end);
-    if (!endMs && startMs) endMs = startMs + dur;
-    return { id: s.id || s.recording_id, start: startMs, end: endMs, raw: s };
-  }).filter((s) => s.start && s.end > s.start);
-}
-
-const SEG_EDGE_MS = 1500;
-
-function segsMaxEnd(segs = S.replaySegs) {
-  let max = 0;
-  const now = Date.now();
-  for (const s of segs || []) if (s.end <= now + 2000 && s.end > max) max = s.end;
-  return max;
-}
-
-// 只返回真正覆盖 t 的分段（容差 1.5s 处理取整缝隙），并把偏移夹在段内。
-function segAt(t, segs = S.replaySegs) {
-  const list = segs || [];
-  let near = null;
-  let nearDist = Infinity;
-  const now = Date.now();
-  for (const s of list) {
-    // 还没写完的分段无法播放，交给 live-replay。
-    if (s.end > now + 2000) continue;
-    if (t >= s.start && t < s.end) return { seg: s, offset: (t - s.start) / 1000 };
-    if (t >= s.start - SEG_EDGE_MS && t <= s.end + SEG_EDGE_MS) {
-      const d = Math.abs((s.start + s.end) / 2 - t);
-      if (d < nearDist) { near = s; nearDist = d; }
-    }
-  }
-  if (!near) return null;
-  const span = Math.max(0.4, (near.end - near.start) / 1000);
-  return { seg: near, offset: Math.max(0, Math.min((t - near.start) / 1000, span - 0.2)) };
-}
+const replaySegmentTools = createReplaySegmentTools({asList, toMs, now: () => Date.now()});
+const parseSegs = replaySegmentTools.parseSegs;
+function segsMaxEnd(segs = S.replaySegs) { return replaySegmentTools.segsMaxEnd(segs); }
+function segAt(t, segs = S.replaySegs) { return replaySegmentTools.segAt(t, segs); }
 
 function seekVideo(video, sec) {
   let v = Math.max(0, Number(sec) || 0);
@@ -2642,6 +2592,8 @@ async function jumpReplay(ev) {
     S.replayAt = ts;
     S.tlStart = ts - 30 * 60 * 1000;
     S.tlEnd = ts + 30 * 60 * 1000;
+    // An event jump may revisit a window after a transient empty response.
+    S._segCache = null;
   }
   S.replayEventId = ev.id || ev.event_id || null;
   S.replayLive = false;
@@ -2753,6 +2705,7 @@ async function jumpTlEvent(el) {
   const outside = ms < S.tlStart || ms > S.tlEnd;
   if (outside) panTlTo(ms, "center");
   if (camChanged || outside) await loadReplayData();
+  else if (!segAt(ms)?.seg?.id) await loadReplayData({ force: true });
   await seekReplay(ms, { eventId: el.dataset.eid || null });
 }
 

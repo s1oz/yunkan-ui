@@ -12,3 +12,4 @@ preview/
 .vscode/
 *.swp
 .cache/
+node_modules/
