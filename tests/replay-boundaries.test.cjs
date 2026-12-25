@@ -332,6 +332,37 @@ test('timeline tail metadata loads and pending click seeks into its HLS playlist
   assert.equal(liveReplayCalls, 0);
 });
 
+test('one failed calendar day never erases recordings from a successful day', async () => {
+  const h = harness(); const now = Date.now(); const dates = []; let legacyCalls = 0;
+  h.S.tlStart = now - 2 * 86400000; h.S.tlEnd = now;
+  h.context.eachDay = () => ['day-a', 'day-b'];
+  h.context.api.get = async (url, query) => {
+    if (url.endsWith('/timeline')) {
+      dates.push(query.date);
+      if (query.date === 'day-b') throw new Error('temporary day failure');
+      return {date: query.date, recordings: [{id: 'kept', start_time: now - 90000, end_time: now - 30000}]};
+    }
+    if (url.endsWith('/recordings/segments')) { legacyCalls++; throw new Error('obsolete endpoint'); }
+    return {};
+  };
+  await h.dataLoad({force: true});
+  assert.deepEqual(dates, ['day-a', 'day-b']);
+  assert.equal(legacyCalls, 0);
+  assert.equal(h.S.replaySegs.length, 1);
+  assert.equal(h.S.replaySegs[0].id, 'kept');
+});
+
+test('blank timeline seek force-refreshes before falling back to poster', async () => {
+  const h = harness(); let refreshes = 0;
+  h.context.loadReplayData = async ({force} = {}) => {
+    assert.equal(force, true); refreshes++; h.S.replaySegs = [A]; h.S.replayTails = [];
+  };
+  await h.context.seekReplay(A.start + 1000);
+  assert.equal(refreshes, 1);
+  assert.equal(h.video.src, '/api/recordings/A/download');
+  assert.equal(h.S.replayEventId, null);
+});
+
 
 test('old live HLS failure and success callbacks leave a new historical seek intact', async () => {
   const h = harness(); let callbacks;

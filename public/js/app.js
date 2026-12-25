@@ -2789,6 +2789,11 @@ async function seekReplay(ms, opts = {}) {
     setReplayLiveUi(false);
     if (!opts.keepEvent) S.replayEventId = opts.eventId || null;
   }
+  // A blank click can land on a segment omitted by a stale/partial timeline
+  // response. Refresh the current day window before falling back to a still.
+  const hasRecording = !!segAt(ms)?.seg?.id;
+  const hasTail = (S.replayTails || []).some((tail) => tail.playable && ms >= tail.start && ms <= tail.end);
+  if (!opts.live && !hasRecording && !hasTail) await loadReplayData({force: true});
   refreshTimelineDom();
   await playReplaySource();
   tickReplay();

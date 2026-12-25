@@ -86,6 +86,15 @@ test('selected event without a segment uses recent live-replay, not a finite cli
   assert.equal(h.S.replayEventId, 'ev'); assert.equal(h.run('replayMedia.valid()'), true);
 });
 
+test('manual timeline seek clears prior event and never falls back to its event image', async () => {
+  const h = harness(); const calls = []; h.S.replayEventId = 'old-event';
+  h.context.api.get = async (url) => { calls.push(url); return {}; };
+  await h.context.seekReplay(Date.now() - 45 * 60 * 1000);
+  assert.equal(h.S.replayEventId, null);
+  assert.equal(calls.some((url) => url.endsWith('/clip')), false);
+  assert.equal(h.video.hidden, true);
+});
+
 test('event playback falls back to bounded recording coordinates when live-replay is unavailable', async () => {
   const h = harness(); const calls = [];
   h.S.replayAt = A.start + 2000; h.S.replayEventId = 'event-a';
