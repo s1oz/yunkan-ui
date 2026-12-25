@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const fs = require('node:fs'), vm = require('node:vm');
+const {createEventIngress} = require('../public/js/event-ingress.mjs');
 const source = fs.readFileSync(require('node:path').join(__dirname,'../public/js/app.js'),'utf8');
 const between = (a,b) => source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
 const flush = () => new Promise(setImmediate);
@@ -29,6 +30,20 @@ function harness() {
   const event=(act,values={},dataset={})=>{const el={dataset:{act,...dataset},values,tagName:'BUTTON',classList:{contains:()=>false},closest:()=>el};return {target:el,preventDefault(){},stopPropagation(){},el};};
   return {S,ctx,frame,overlays,calls,notices,timers,event,submit:async(act,v,d)=>listeners.submit(event(act,v,d)),click:async(act,d)=>listeners.click(event(act,{},d))};
 }
+test('late enrichment from a previous account does not repopulate event state', async () => {
+ const state = {_accountGen: 1, _liveSeen: new Set(), recent: []};
+ const painted = []; let finish;
+ const accept = createEventIngress({state, normalize: (event) => event, known: () => false, enrich: () => new Promise((resolve) => { finish = resolve; }), paint: (event) => painted.push(event)});
+ const pending = accept({id:'private-a'});state._accountGen++;state._liveSeen=new Set();state.recent=[];finish({id:'private-a'});await pending;
+ assert.deepEqual(state.recent,[]);assert.deepEqual(painted,[]);assert.deepEqual([...state._liveSeen],[]);
+});
+
+test('current-account live events are added once and painted', async () => {
+ const state={_accountGen:4,_liveSeen:new Set(),recent:[]};const painted=[];const event={id:'current'};
+ const accept=createEventIngress({state,normalize:(value)=>value,known:(id)=>state.recent.some((item)=>item.id===id),enrich:async(value)=>value,paint:(value)=>painted.push(value)});
+ await accept(event);await accept(event);assert.deepEqual(state.recent,[event]);assert.deepEqual(painted,[event]);
+});
+
 test('account cleanup clears owned caches and selections, and login initialization uses it',async()=>{
  const h=harness(); Object.assign(h.S,{event:{id:'a'},eventPop:{id:'a'},eventTrack:{},replayCam:'private',replayAllEvents:[1],grants:{a:1},modal:{kind:'enroll'},recent:[1],_grantWait:{a:Promise.resolve()}});
  h.ctx.syncModal();h.ctx.clearAccountState();

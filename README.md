@@ -201,6 +201,10 @@ docs/screenshots     README images (demo data)
 
 `preview/` is a local capture dump and is not part of the published tree.
 
+## Development tests
+
+`npm ci && npm test` runs JavaScript regressions. `npm run test:python` runs proxy/version tests. For a real Chromium media-lifecycle check, install Chromium with Playwright and run `npm run test:browser`; setup details are in [docs/browser-testing.md](./docs/browser-testing.md).
+
 ## Privacy
 
 This repository contains:
