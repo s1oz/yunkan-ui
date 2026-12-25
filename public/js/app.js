@@ -2259,6 +2259,7 @@ function timelineInner() {
       if (p < 0 || p > 100) return "";
       return `<div class="tl-tick" style="left:${p}%"><span>${fmtClockMs(t)}</span></div>`;
     }).join("")}
+    <div class="tl-progress" id="tl-progress" style="width:${Math.max(0, Math.min(100, tlPct(S.replayAt || now)))}%" aria-hidden="true"></div>
     ${(S.replaySegs || []).map((s) => {
       const left = tlPct(s.start);
       const right = tlPct(s.end);
@@ -2380,6 +2381,8 @@ function refreshTimelineHead() {
   const at = S.replayAt || Date.now();
   const head = $("#tl-head");
   if (head) head.style.left = tlPct(at) + "%";
+  const progress = $("#tl-progress");
+  if (progress) progress.style.width = Math.max(0, Math.min(100, tlPct(at))) + "%";
   const clock = $("#rp-clock");
   if (clock) clock.textContent = fmtStamp(at);
   const nowEl = $("#tl .tl-now");
