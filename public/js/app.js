@@ -2183,15 +2183,28 @@ async function loadReplayData({ force = false } = {}) {
         return Array.isArray(entry) ? entry : [];
       };
       const recordings = entries.flatMap((entry) => pick(entry, ["recordings", "segments"]));
+      const tails = entries.flatMap((entry) => [
+        ...pick(entry, ["tails"]),
+        ...(entry?.tail && typeof entry.tail === "object" ? [entry.tail] : []),
+      ]);
+      // Some deployments return 200 with empty timeline data while the
+      // recordings index is still available through the segments endpoint.
+      // Retry only when the whole requested window is empty.
+      if (!recordings.length && !tails.length) {
+        for (const date of days) {
+          try {
+            const legacy = await api.get("/api/recordings/segments", { camera: cam, date });
+            recordings.push(...pick(legacy, ["segments", "recordings"]));
+            tails.push(...pick(legacy, ["tails"]));
+          } catch {}
+        }
+      }
       data = {
         recordings,
         // Keep the normalized alias for older local helpers/backends.
         segments: recordings,
         events: entries.flatMap((entry) => pick(entry, ["events"])),
-        tails: entries.flatMap((entry) => [
-          ...pick(entry, ["tails"]),
-          ...(entry?.tail && typeof entry.tail === "object" ? [entry.tail] : []),
-        ]),
+        tails,
         recording_session: entries.find((entry) => entry?.recording_session)?.recording_session,
       };
     } catch {
