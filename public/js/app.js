@@ -2137,7 +2137,9 @@ async function loadReplayData({ force = false } = {}) {
   const cached = S._segCache && S._segCache.key === segKey ? S._segCache : null;
   // 最近窗口的录像正在写入，封口后会随时多出新分段，缓存必须短命。
   const cachedMax = cached ? segsMaxEnd(cached.segs) : 0;
-  const nearEdge = !cachedMax || Date.now() - cachedMax < 3 * 60 * 1000;
+  // Continuous recordings may now stay open for about 30 minutes. Keep the
+  // active tail fresh until that segment has had time to seal.
+  const nearEdge = !cachedMax || Date.now() - cachedMax < 35 * 60 * 1000;
   const ttl = nearEdge ? 10 * 1000 : 60 * 1000;
   if (cached && !force && Date.now() - (cached.at || 0) < ttl) {
     S.replaySegs = cached.segs;
@@ -2216,11 +2218,11 @@ function timelineInner() {
     }).join("")}
     ${(() => {
       const m = segsMaxEnd();
-      if (!m || now <= m || now - m > 3 * 60 * 1000) return "";
+      if (!m || now <= m || now - m > 35 * 60 * 1000) return "";
       const l = Math.max(0, tlPct(m));
       const r = Math.min(100, tlPct(now));
       if (r <= l) return "";
-      return `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="最近录像（尚未落盘，实时回放）"></div>`;
+      return `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="最近录像（分段尚未封口；播放取决于实时回放缓存）"></div>`;
     })()}
     ${(S.replayEvents || []).map((e) => {
       const p = tlPct(toMs(e.event_time));
@@ -3029,7 +3031,7 @@ async function playReplaySource(retry = true) {
       }
     }
     // 分段刚封口、时间轴缓存还没刷新时，强刷一次再试。
-    if (retry && lr?.mode === "recording" && Date.now() - t < 10 * 60 * 1000) {
+    if (retry && lr?.mode === "recording" && Date.now() - t < 35 * 60 * 1000) {
       await loadReplayData({ force: true });
       if (!valid()) return;
       if (typeof refreshTimelineDom === "function") refreshTimelineDom();
