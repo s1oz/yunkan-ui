@@ -86,6 +86,23 @@ test('selected event without a segment uses recent live-replay, not a finite cli
   assert.equal(h.S.replayEventId, 'ev'); assert.equal(h.run('replayMedia.valid()'), true);
 });
 
+test('event playback falls back to bounded recording coordinates when live-replay is unavailable', async () => {
+  const h = harness(); const calls = [];
+  h.S.replayAt = A.start + 2000; h.S.replayEventId = 'event-a';
+  h.context.api.get = async (url) => {
+    calls.push(url);
+    if (url.endsWith('/live-replay')) return {mode: 'recording'};
+    if (url.endsWith('/clip')) return {recording_id: 'A', seek_ms: 2000, end_ms: 5000};
+    return {};
+  };
+  await h.context.playReplaySource();
+  h.video.meta();
+  assert.deepEqual(calls, ['/api/cameras/cam-a/live-replay', '/api/events/event-a/clip']);
+  assert.equal(h.video.src, '/api/recordings/A/download');
+  assert.equal(h.video.currentTime, 2);
+  assert.equal(h.run('replayMedia.seg'), null);
+});
+
 test('hanging terminal list refresh has a deadline and remains terminal', async () => {
   const h=harness();await start(h,[A]);h.context.loadReplayData=()=>new Promise(()=>{});h.video.end();h.advance(12001);await flush();
   assert.equal(h.S.replayPlaying,false);const src=h.video.src;h.video.emit('ended');h.advance(30000);assert.equal(h.video.src,src);

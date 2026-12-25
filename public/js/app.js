@@ -3037,6 +3037,35 @@ async function playReplaySource(retry = true) {
       return;
     }
   } catch {}
+  // Older backends may not expose a usable live-replay source for an event
+  // that has not yet appeared in the sealed timeline. Fall back to the event's
+  // bounded recording coordinates when available; never replace a matched
+  // timeline segment with this finite clip.
+  if (S.replayEventId) {
+    try {
+      const clip = await replayDeadline(api.get(`/api/events/${encodeURIComponent(S.replayEventId)}/clip`), 8000);
+      if (!valid()) return;
+      if (clip?.recording_id) {
+        const actual = S.replaySegs.find((segment) => String(segment.id) === String(clip.recording_id));
+        const mediaBase = actual?.start ?? (clip.event_start_ms != null ? t - Number(clip.event_start_ms) : t - Number(clip.seek_ms || 0));
+        await playRecording(video, poster, clip.recording_id, Number(clip.seek_ms || 0) / 1000, null, {
+          mediaBase, endSec: clip.end_ms != null ? Number(clip.end_ms) / 1000 : null,
+        });
+        return;
+      }
+      if (clip?.clip_available) {
+        const {ctx, onMeta} = bindReplayMedia(video, gen);
+        video.src = `/api/events/${encodeURIComponent(S.replayEventId)}/clip/video?t=${gen}`;
+        video.hidden = false;
+        if (poster) poster.hidden = true;
+        unmuteReplay(video); applySpeed(video);
+        players.set("replay", {hls: null, video, url: video.src, cleanup: ctx.cleanup});
+        if (S.replayPlaying) video.play().catch(() => {});
+        video.addEventListener("loadedmetadata", onMeta, {once: true});
+        return;
+      }
+    } catch {}
+  }
   if (!valid()) return;
   stopPlayer("replay");
   showPoster(poster, cam);
