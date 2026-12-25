@@ -27,7 +27,7 @@ function harness() {
   const poster = { hidden: true, dataset: {} };
   const toggle = { textContent: '' };
   const S = { replayCam: 'cam-a', replayAt: 100000, replayPlaying: true, replayLive: false,
-    replaySpeed: 2, replaySegs: [], replayEventId: null, playGen: 0,
+    replaySpeed: 2, replaySegs: [], replayTails: [], replayEventId: null, playGen: 0,
     tlStart: 1, tlEnd: 900000, replayAllEvents: [1], _replayEvAt: Date.now(), recent: [] };
   const players = new Map();
   let raf = null, refreshes = 0, now = Date.now(), timerId = 0;
@@ -60,6 +60,7 @@ function harness() {
   vm.runInContext('let replayTimer = 0; let replayMedia = null;\n' +
     'const replaySegmentTools = createReplaySegmentTools({asList, toMs, now: () => Date.now()});\n' +
     'const parseSegs = replaySegmentTools.parseSegs; const segsMaxEnd = (segs = S.replaySegs) => replaySegmentTools.segsMaxEnd(segs); const segAt = (t, segs = S.replaySegs) => replaySegmentTools.segAt(t, segs);\n' +
+    between('function parseReplayTails(', 'function segsMaxEnd(') +
     between('function seekVideo(', 'function eachDay(') +
     between('async function loadReplayData(', 'function tlPct(') +
     between('function applySpeed(', 'async function jumpTlEvent(') +
@@ -296,6 +297,39 @@ test('historical live-replay anchors once to actual HLS media time', async () =>
   assert.equal(h.S.replayAt, 103000);
   h.video.emit('playing'); h.video.currentTime = 44; h.frame();
   assert.equal(h.S.replayAt, 104000);
+});
+
+test('unsealed replay seeks requested timestamp using main stream even when live preference is sub', async () => {
+  const h = harness(); const requests = []; let requestedSource;
+  h.S.replayAt = 500000; h.S.replaySegs = [];
+  h.context.livePref = () => ({source: 'sub'});
+  h.context.hlsFromGrant = (grant, source) => { requestedSource = source; return grant.url; };
+  h.context.api.get = async (url, query) => { requests.push({url, query}); return {mode: 'hls_live', url: 'pending-main.m3u8', seconds_behind_live: 4}; };
+  await h.context.playReplaySource();
+  assert.equal(requests[0].url, '/api/cameras/cam-a/live-replay');
+  assert.equal(requests[0].query.ts, 500000);
+  assert.equal(requestedSource, 'main');
+  assert.equal(h.video.src, 'pending-main.m3u8');
+});
+
+test('timeline tail metadata loads and pending click seeks into its HLS playlist', async () => {
+  const h = harness(); const start = Date.now() - 120000; let options; let liveReplayCalls = 0;
+  const playlist = '/api/cameras/cam-a/tail/safe-key/index.m3u8?token=signed';
+  h.context.api.get = async (url) => {
+    if (url.includes('/live-replay')) { liveReplayCalls++; return {}; }
+    if (url.includes('/timeline')) return {recordings: [], tail: {start_ms: start, edge_ms: start + 120000, playable: true, writing: true, playlist, segments: 60}};
+    return {};
+  };
+  await h.dataLoad({force: true});
+  assert.equal(h.S.replayTails.length, 1);
+  assert.equal(h.S.replayTails[0].url, playlist);
+  h.S.replayAt = start + 45000;
+  const attach = h.context.attachHls;
+  h.context.attachHls = (video, url, key, muted, extra) => { options = extra; attach(video, url, key, muted, extra); };
+  await h.context.playReplaySource();
+  assert.equal(h.video.src, playlist);
+  assert.equal(options.startAt, 45);
+  assert.equal(liveReplayCalls, 0);
 });
 
 

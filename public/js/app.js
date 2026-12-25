@@ -80,6 +80,7 @@ const S = {
   replayPlaying: false,
   replayLive: false,
   replaySegs: [],
+  replayTails: [],
   replayEventId: null,
   replayAllEvents: [],
   playGen: 0,
@@ -2073,6 +2074,26 @@ function bindEventOverlay(rootEl = document) {
 
 const replaySegmentTools = createReplaySegmentTools({asList, toMs, now: () => Date.now()});
 const parseSegs = replaySegmentTools.parseSegs;
+function parseReplayTails(data) {
+  const rows = [
+    ...(Array.isArray(data?.tails) ? data.tails : []),
+    ...(data?.tail && typeof data.tail === "object" ? [data.tail] : []),
+  ];
+  const seen = new Set();
+  return rows.map((tail) => ({
+    start: toMs(tail.start_ms || tail.start_time || tail.start),
+    end: toMs(tail.edge_ms || tail.end_ms || tail.end_time || tail.end),
+    url: tail.playlist || tail.playlist_url || tail.url || "",
+    playable: tail.playable !== false && !!(tail.playlist || tail.playlist_url || tail.url),
+    raw: tail,
+  })).filter((tail) => {
+    if (!tail.playable || !tail.start || tail.end <= tail.start || !tail.url) return false;
+    const key = `${tail.url}|${tail.start}|${tail.end}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 function segsMaxEnd(segs = S.replaySegs) { return replaySegmentTools.segsMaxEnd(segs); }
 function segAt(t, segs = S.replaySegs) { return replaySegmentTools.segAt(t, segs); }
 
@@ -2143,27 +2164,57 @@ async function loadReplayData({ force = false } = {}) {
   const ttl = nearEdge ? 10 * 1000 : 60 * 1000;
   if (cached && !force && Date.now() - (cached.at || 0) < ttl) {
     S.replaySegs = cached.segs;
+    S.replayTails = cached.tails || [];
   } else {
     let data = null;
     let failed = false;
     try {
-      data = await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
-        start_date: startDate, end_date: endDate,
-      });
+      // Current backends expose one calendar day per request. Keep the old
+      // range parameters as harmless compatibility hints for older servers.
+      const days = eachDay(S.tlStart, S.tlEnd);
+      const entries = [];
+      for (const date of days) {
+        entries.push(await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
+          date, start_date: startDate, end_date: endDate,
+        }));
+      }
+      const pick = (entry, keys) => {
+        for (const key of keys) if (Array.isArray(entry?.[key])) return entry[key];
+        return Array.isArray(entry) ? entry : [];
+      };
+      const recordings = entries.flatMap((entry) => pick(entry, ["recordings", "segments"]));
+      data = {
+        recordings,
+        // Keep the normalized alias for older local helpers/backends.
+        segments: recordings,
+        events: entries.flatMap((entry) => pick(entry, ["events"])),
+        tails: entries.flatMap((entry) => [
+          ...pick(entry, ["tails"]),
+          ...(entry?.tail && typeof entry.tail === "object" ? [entry.tail] : []),
+        ]),
+        recording_session: entries.find((entry) => entry?.recording_session)?.recording_session,
+      };
     } catch {
       failed = true;
       const segs = [];
+      const tails = [];
       for (const d of eachDay(S.tlStart, S.tlEnd)) {
-        try { segs.push(...asList(await api.get("/api/recordings/segments", { camera: cam, date: d }), ["segments"])); }
+        try {
+          const legacy = await api.get("/api/recordings/segments", { camera: cam, date: d });
+          segs.push(...asList(legacy, ["segments"]));
+          tails.push(...asList(legacy, ["tails"]));
+        }
         catch {}
       }
-      data = { segments: segs };
+      data = { segments: segs, tails };
     }
     if (!current()) return;
     const next = parseSegs(data);
+    const tails = parseReplayTails(data);
     if (next.length || !cached || !failed) {
       S.replaySegs = next;
-      S._segCache = { key: segKey, segs: next, at: Date.now() };
+      S.replayTails = tails;
+      S._segCache = { key: segKey, segs: next, tails, at: Date.now() };
     } else {
       // 空响应/瞬时失败时保留旧列表，避免回放区被清空。
       S.replaySegs = cached.segs;
@@ -2218,11 +2269,17 @@ function timelineInner() {
     }).join("")}
     ${(() => {
       const m = segsMaxEnd();
+      const tails = S.replayTails || [];
+      if (tails.length) return tails.map((tail) => {
+        const l = Math.max(0, tlPct(tail.start));
+        const r = Math.min(100, tlPct(tail.end));
+        return r <= l ? "" : `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="正在写入的录像（点击可回放）"></div>`;
+      }).join("");
       if (!m || now <= m || now - m > 35 * 60 * 1000) return "";
       const l = Math.max(0, tlPct(m));
       const r = Math.min(100, tlPct(now));
       if (r <= l) return "";
-      return `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="最近录像（分段尚未封口；播放取决于实时回放缓存）"></div>`;
+      return `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="最近录像（分段尚未封口，暂无可播放 tail）"></div>`;
     })()}
     ${(S.replayEvents || []).map((e) => {
       const p = tlPct(toMs(e.event_time));
@@ -2755,7 +2812,8 @@ function unmuteReplay(video) {
 async function playReplayLive(video, poster, cam, valid) {
   const grant = await ensureGrant(cam);
   if (!valid()) return true;
-  const url = hlsFromGrant(grant, livePref(cam).source);
+  // Replay always uses the main stream, independent of the live-tile preference.
+  const url = hlsFromGrant(grant, "main");
   const aacUrl = aacHlsFromGrant(grant);
   if (!url) return false;
   video.volume = mediaVolume();
@@ -2960,6 +3018,25 @@ async function playRecording(video, poster, recId, seekSec, seg = null, bounds =
   return true;
 }
 
+function playReplayTail(video, poster, tail, offset) {
+  const gen = S.playGen;
+  const {ctx} = bindReplayMedia(video, gen, {base: S.replayAt, offset, mediaBase: tail.start, deferReady: true});
+  video.hidden = false;
+  if (poster) poster.hidden = true;
+  unmuteReplay(video); applySpeed(video);
+  attachHls(video, tail.url, "replay", false, {
+    startAt: offset,
+    shouldPlay: () => S.replayPlaying,
+    onPlay: () => { if (!ctx.valid()) return; ctx.ready = true; applySpeed(video); if (!S.replayPlaying) video.pause(); },
+    onFail: () => {
+      if (!ctx.valid()) return;
+      ctx.terminal = true; video.pause(); replayStopped(); showPoster(poster, S.replayCam);
+      if (typeof toast === "function") toast("正在写入的录像加载失败，请重新点击时间轴重试", "bad");
+    },
+  });
+  return true;
+}
+
 async function playReplaySource(retry = true) {
   const video = $("#rp-video");
   const poster = $("#rp-poster");
@@ -2996,12 +3073,18 @@ async function playReplaySource(retry = true) {
     await playRecording(video, poster, hit.seg.id, hit.offset, hit.seg);
     return;
   }
+  const tail = (S.replayTails || []).find((item) => item.playable && t >= item.start && t <= item.end);
+  if (tail) {
+    playReplayTail(video, poster, tail, Math.max(0, (t - tail.start) / 1000));
+    return;
+  }
 
   try {
     const lr = await api.get(`/api/cameras/${encodeURIComponent(cam)}/live-replay`, { ts: Math.round(t) });
     if (!valid()) return;
     if (lr?.mode === "hls_live") {
-      const url = hlsFromGrant(lr, livePref(cam).source);
+      // Unsealed replay also uses the main stream; live view may be set to sub.
+      const url = hlsFromGrant(lr, "main");
       if (url) {
         const behind = Math.max(0, Number(lr.seconds_behind_live) || Math.round((Date.now() - t) / 1000));
         const { ctx } = bindReplayMedia(video, gen);
@@ -3151,7 +3234,7 @@ function clearAccountState() {
   syncModal(null);
   Object.assign(S, { me: null, license: null, cameras: [], selected: null, q: "", evCam: "", evType: "",
     event: null, events: [], recent: [], eventPop: null, eventTrack: null, eventExtra: {}, tripwires: null,
-    replayCam: "", replayAt: 0, replayEventId: null, replaySegs: [], replayAllEvents: [], replayEvents: [],
+    replayCam: "", replayAt: 0, replayEventId: null, replaySegs: [], replayTails: [], replayAllEvents: [], replayEvents: [],
     replayPlaying: false, replayLive: false, grants: {}, pack: {}, alerts: [], logs: [], unread: 0,
     _grantWait: {}, _snapBlobs: {}, exportJob: null, _segCache: null, _replayEvAt: 0, _packAt: 0, _recentAt: 0, _unreadAt: 0, _liveSeen: new Set(), tlStart: 0, tlEnd: 0 });
   S._replayDataGen = (S._replayDataGen || 0) + 1;
