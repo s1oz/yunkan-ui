@@ -2169,36 +2169,35 @@ async function loadReplayData({ force = false } = {}) {
     let data = null;
     let failed = false;
     try {
-      // Current backends expose one calendar day per request. Keep the old
-      // range parameters as harmless compatibility hints for older servers.
+      // The current API exposes one calendar day per request.
       const days = eachDay(S.tlStart, S.tlEnd);
-      const entries = [];
-      for (const date of days) {
-        entries.push(await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
-          date, start_date: startDate, end_date: endDate,
-        }));
-      }
+      const results = await Promise.all(days.map(async (date) => {
+        try {
+          return {date, entry: await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
+            date, start_date: startDate, end_date: endDate,
+          })};
+        } catch (error) { return {date, error}; }
+      }));
+      const entries = results.filter((item) => item.entry).map((item) => item.entry);
+      const failedDays = results.filter((item) => item.error).map((item) => item.date);
+      failed = failedDays.length > 0;
       const pick = (entry, keys) => {
-        for (const key of keys) if (Array.isArray(entry?.[key])) return entry[key];
-        return Array.isArray(entry) ? entry : [];
+        const arrays = keys.map((key) => entry?.[key]).filter(Array.isArray);
+        if (Array.isArray(entry)) arrays.push(entry);
+        const seen = new Set();
+        return arrays.flat().filter((item) => {
+          const key = item && typeof item === "object" ? (item.id ?? item.recording_id ?? item.key) : item;
+          if (key == null) return true;
+          if (seen.has(String(key))) return false;
+          seen.add(String(key));
+          return true;
+        });
       };
       const recordings = entries.flatMap((entry) => pick(entry, ["recordings", "segments"]));
       const tails = entries.flatMap((entry) => [
         ...pick(entry, ["tails"]),
         ...(entry?.tail && typeof entry.tail === "object" ? [entry.tail] : []),
       ]);
-      // Some deployments return 200 with empty timeline data while the
-      // recordings index is still available through the segments endpoint.
-      // Retry only when the whole requested window is empty.
-      if (!recordings.length && !tails.length) {
-        for (const date of days) {
-          try {
-            const legacy = await api.get("/api/recordings/segments", { camera: cam, date });
-            recordings.push(...pick(legacy, ["segments", "recordings"]));
-            tails.push(...pick(legacy, ["tails"]));
-          } catch {}
-        }
-      }
       data = {
         recordings,
         // Keep the normalized alias for older local helpers/backends.
@@ -2207,30 +2206,18 @@ async function loadReplayData({ force = false } = {}) {
         tails,
         recording_session: entries.find((entry) => entry?.recording_session)?.recording_session,
       };
-    } catch {
-      failed = true;
-      const segs = [];
-      const tails = [];
-      for (const d of eachDay(S.tlStart, S.tlEnd)) {
-        try {
-          const legacy = await api.get("/api/recordings/segments", { camera: cam, date: d });
-          segs.push(...asList(legacy, ["segments"]));
-          tails.push(...asList(legacy, ["tails"]));
-        }
-        catch {}
-      }
-      data = { segments: segs, tails };
-    }
+    } catch { failed = true; data = {segments: [], tails: []}; }
     if (!current()) return;
     const next = parseSegs(data);
     const tails = parseReplayTails(data);
-    if (next.length || !cached || !failed) {
+    if (next.length || tails.length || !cached || !failed) {
       S.replaySegs = next;
       S.replayTails = tails;
       S._segCache = { key: segKey, segs: next, tails, at: Date.now() };
     } else {
       // 空响应/瞬时失败时保留旧列表，避免回放区被清空。
       S.replaySegs = cached.segs;
+      S.replayTails = cached.tails || [];
     }
   }
   if (!S.replayAllEvents.length || Date.now() - (S._replayEvAt || 0) > 20000) {
