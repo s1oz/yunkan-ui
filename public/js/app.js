@@ -2802,6 +2802,27 @@ async function seekReplay(ms, opts = {}) {
   tickReplay();
 }
 
+async function seekTimelinePoint(ms) {
+  // A manual timeline click must resolve the recording first.  Falling straight
+  // through to live-replay at the live edge only produces a current snapshot
+  // when the live endpoint has no HLS URL, even though the timeline has a
+  // playable recording segment for that timestamp.
+  await loadReplayData({ force: true });
+  const hit = segAt(ms);
+  if (hit?.seg?.id) {
+    S.replayAt = ms;
+    S.replayPlaying = true;
+    S.replayEventId = null;
+    setReplayLiveUi(false);
+    resetReplayMedia();
+    refreshTimelineDom();
+    await playRecording($("#rp-video"), $("#rp-poster"), hit.seg.id, hit.offset, hit.seg);
+    tickReplay();
+    return;
+  }
+  await seekReplay(ms);
+}
+
 function stopReplayAac() {
   stopPlayer("replay-aac");
   const aac = $("#rp-aac");
@@ -3825,18 +3846,6 @@ root.addEventListener("pointerdown", (e) => {
     return;
   }
   if (e.target.closest(".tl-ev, .tl-skip, [data-act=tl-skip], [data-act=tl-jump]")) return;
-  const progress = e.target.closest("#tl-progress");
-  if (progress) {
-    const tl = progress.closest("#tl");
-    if (!tl) return;
-    e.preventDefault();
-    const up = async (ev) => {
-      window.removeEventListener("pointerup", up);
-      await seekReplay(msFromTimelineEvent(ev, tl));
-    };
-    window.addEventListener("pointerup", up, {once: true});
-    return;
-  }
   const tl = e.target.closest("#tl");
   if (tl) {
     e.preventDefault();
@@ -3866,7 +3875,7 @@ root.addEventListener("pointerdown", (e) => {
           await jumpTlEvent(dot);
           return;
         }
-        await seekReplay(msFromTimelineEvent(ev, tl));
+        await seekTimelinePoint(msFromTimelineEvent(ev, tl));
         return;
       }
       await loadReplayData().then(refreshTimelineDom);
