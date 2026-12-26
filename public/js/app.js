@@ -3825,6 +3825,18 @@ root.addEventListener("pointerdown", (e) => {
     return;
   }
   if (e.target.closest(".tl-ev, .tl-skip, [data-act=tl-skip], [data-act=tl-jump]")) return;
+  const progress = e.target.closest("#tl-progress");
+  if (progress) {
+    const tl = progress.closest("#tl");
+    if (!tl) return;
+    e.preventDefault();
+    const up = async (ev) => {
+      window.removeEventListener("pointerup", up);
+      await seekReplay(msFromTimelineEvent(ev, tl));
+    };
+    window.addEventListener("pointerup", up, {once: true});
+    return;
+  }
   const tl = e.target.closest("#tl");
   if (tl) {
     e.preventDefault();
