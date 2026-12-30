@@ -14,7 +14,7 @@ function harness() {
   const ctx = vm.createContext({ S, root, frame:()=>frame, FormData:Form, AbortController, URL:{revokeObjectURL:()=>{}}, blobs:new Set(), zoomMap:new Map(),
     Date, Set, Map, Number, Math, String, Object, encodeURIComponent,
     $:()=>null, $$:(sel)=>sel==='.modal-bg'?overlays.slice():[],
-    modalHtml:(kind)=>kind, resetReplayMedia:()=>{}, cancelSnapshots:()=>{}, stopLiveEvents:()=>{}, closeEventPop:()=>{},
+    modalHtml:(kind)=>kind, resetReplayMedia:()=>{}, cancelSnapshots:()=>{}, stopLiveEvents:()=>{}, closeEventPop:()=>{}, closeEventVideo:()=>{},
     stopAllPlayers:()=>{}, discardMosaic:()=>{}, go:()=>{}, toast:(...v)=>notices.push(v), confirm:()=>true,
     api:{ request:async(path,opts)=>{calls.push(['request',path,opts.body]);return {};}, get:async()=>[], post:async(...v)=>{calls.push(['post',...v]);return {job_id:1};}, put:async(...v)=>calls.push(['put',...v]), logout:()=>{} },
     asList:(x)=>Array.isArray(x)?x:Object.values(x||{}).find(Array.isArray)||[], eventList:(x)=>Array.isArray(x)?x:x.events||[],

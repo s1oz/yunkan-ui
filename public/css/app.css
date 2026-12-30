@@ -327,6 +327,7 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
 }
 .mtile img { z-index: 1; }
 .mtile video.live-video { z-index: 0; }
+.mtile video.live-video[hidden] { display: none; }
 .mtile video.live-video.is-live { z-index: 2; }
 .mtile video[hidden] { display: none; }
 .mtile video.live-aac {
@@ -349,7 +350,7 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   align-items: center; flex-wrap: wrap;
 }
 .mtile .tile-tools, .mtile:hover .tile-tools, .mtile:focus-within .tile-tools { display: flex; }
-.tile-tools button {
+.tile-tools button, .tile-tools .tile-stream {
   background: rgba(0,0,0,.55); color: #fff; border: 0; border-radius: 4px;
   padding: 3px 7px; font-size: 11px;
 }
@@ -388,6 +389,7 @@ body.tile-fs #home-keep { top: 0; }
   display: flex; align-items: center; gap: 8px;
   padding: 8px 10px; border-bottom: 1px solid var(--line); font-weight: 650; font-size: 12px;
 }
+.protect .rail-h { flex-wrap: wrap; white-space: nowrap; }
 .ev-readbar {
   padding: 6px 8px; margin: 0; border-bottom: 1px solid var(--line);
 }
@@ -404,6 +406,7 @@ body.tile-fs #home-keep { top: 0; }
   cursor: pointer; align-items: start;
 }
 .ev:hover { background: var(--bg3); }
+.ev-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .ev.unread {
   box-shadow: inset 3px 0 0 var(--accent);
   background: color-mix(in srgb, var(--accent) 9%, transparent);
@@ -580,6 +583,15 @@ html[data-theme="day"] .tl, html[data-theme="blue"] .tl { background: #1a1d22; }
 .evpop-b { background: #000; min-height: 0; position: relative; overflow: hidden; cursor: pointer; }
 .evpop-b .zview { position: absolute; inset: 0; }
 .evpop-b img { cursor: default; }
+.event-video-dialog {
+  width: min(920px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  padding: 0; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg2); color: var(--ink);
+}
+.event-video-dialog::backdrop { background: #000c; }
+.event-video-dialog .evpop-h { border-bottom: 1px solid var(--line); }
+.event-video-dialog video { width: 100%; max-height: calc(100dvh - 80px); background: #000; }
+.event-video-dialog video[hidden] { display: none; }
 .theme-sel {
   background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
   padding: 3px 6px; font-size: 11px; color: var(--ink);
@@ -600,6 +612,7 @@ html[data-theme="day"] .tl, html[data-theme="blue"] .tl { background: #1a1d22; }
 .replay-shell .player-wrap, .replay-shell .player-wrap .poster, .replay-shell .player-wrap video {
   height: 100%; min-height: 0;
 }
+.replay-shell .player-wrap [hidden] { display: none; }
 
 .list { display: grid; gap: 0; }
 .feed-row {

@@ -47,9 +47,10 @@ test('cross-midnight terminal refresh queries next date and loads new segment', 
   const h = harness(); const midnight = Math.floor(Date.now()/86400000)*86400000 - 86400000;
   const first = {id:'night',start:midnight-10000,end:midnight-1}, next = {id:'morning',start:midnight+100,end:midnight+10100};
   h.S.replayAt = first.start; h.S.tlStart = first.start; h.S.tlEnd = first.end; const queries = [];
+  h.context.eachDay = (start, end) => [Math.floor(start/86400000), Math.floor(end/86400000)];
   h.context.loadReplayData = h.dataLoad; h.context.api.get = async (url,q) => { queries.push(q); return {segments:[first,next]}; };
   await start(h,[first]); h.video.end(); await flush();
-  assert.ok(Number(queries[0].end_date) >= Math.floor(next.start/86400000)); assert.equal(h.video.src,'/api/recordings/morning/download');
+  assert.ok(queries.some(({date}) => date === Math.floor(next.start/86400000))); assert.equal(h.video.src,'/api/recordings/morning/download');
 });
 test('selected event bypasses hanging clip API and retains continuous recovery semantics', async () => {
   const h = harness(); const calls = [];

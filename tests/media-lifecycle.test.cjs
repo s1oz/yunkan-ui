@@ -25,7 +25,7 @@ function harness(hls = false) {
     static Events = { MANIFEST_PARSED: 'manifest', LEVEL_LOADED: 'level', ERROR: 'error' };
     static ErrorTypes = { MEDIA_ERROR: 'media' };
     static isSupported() { return true; }
-    constructor() { this.events = new Map(); this.recoveries = 0; }
+    constructor(options) { this.events = new Map(); this.recoveries = 0; this.options = options; }
     on(n, f) { if (!this.events.has(n)) this.events.set(n, new Set()); this.events.get(n).add(f); }
     off(n, f) { this.events.get(n)?.delete(f); }
     emit(n, d) { for (const f of [...(this.events.get(n) || [])]) f(n, d); }
@@ -50,6 +50,16 @@ test('native HLS waits for seekable, clamps behind, and reports only positioned 
   assert.equal(v.currentTime, 100); assert.equal(ok, 1);
   h.stopPlayer('x'); assert.equal(h.timers.size, 0);
   assert.equal([...v.listeners.values()].reduce((n, set) => n + set.size, 0), 0);
+});
+test('explicit zero seconds starts HLS at the tail beginning without live-edge catch-up', () => {
+  const h = harness(true), v = new Video();
+  h.attachHls(v, 'tail.m3u8', 'replay', false, {startAt:0});
+  const rec = h.players.get('replay');
+  assert.equal(rec.live,false); assert.equal(rec.hls.options.startPosition,0);
+  assert.equal(rec.hls.options.lowLatencyMode,false);
+  v.readyState=3; v.ranges=[[0,20]]; v.currentTime=16; v.emit('loadedmetadata');
+  assert.equal(v.currentTime,0);
+  h.stopPlayer('replay');
 });
 test('native startAt waits for seek completion and paused startup never resumes', () => {
   const h = harness(), v = new Video(); let playing = false, ok = 0;

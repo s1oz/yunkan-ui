@@ -55,7 +55,7 @@ function harness() {
     ensureTlWindow: () => {}, fmtDay: (t) => String(Math.floor(t / 86400000)),
     eachDay: () => ['day'], asList: (d) => d.segments || [], toMs: Number, createReplaySegmentTools,
     filterReplayEvents: () => {}, loadTripwires: async () => {}, extraLooksEmpty: () => false,
-    hydrateEventExtras: async () => {}, eventList: (d) => d,
+    hydrateEventExtras: async () => {}, eventList: (d) => d.events || d, parseExtra: (ev) => ev?.extra || {},
   });
   vm.runInContext('let replayTimer = 0; let replayMedia = null;\n' +
     'const replaySegmentTools = createReplaySegmentTools({asList, toMs, now: () => Date.now()});\n' +
@@ -300,16 +300,43 @@ test('historical live-replay anchors once to actual HLS media time', async () =>
 });
 
 test('unsealed replay seeks requested timestamp using main stream even when live preference is sub', async () => {
-  const h = harness(); const requests = []; let requestedSource;
+  const h = harness(); const requests = [];
   h.S.replayAt = 500000; h.S.replaySegs = [];
   h.context.livePref = () => ({source: 'sub'});
-  h.context.hlsFromGrant = (grant, source) => { requestedSource = source; return grant.url; };
-  h.context.api.get = async (url, query) => { requests.push({url, query}); return {mode: 'hls_live', url: 'pending-main.m3u8', seconds_behind_live: 4}; };
+  vm.runInContext(between('function streamHls(', 'function aacHlsFromGrant('), h.context);
+  h.context.api.get = async (url, query) => { requests.push({url, query}); return {mode: 'hls_live', live:{hls_url:'pending-main.m3u8'}, detect:{hls_url:'sub.m3u8'}, seconds_behind_live: 4}; };
   await h.context.playReplaySource();
   assert.equal(requests[0].url, '/api/cameras/cam-a/live-replay');
   assert.equal(requests[0].query.ts, 500000);
-  assert.equal(requestedSource, 'main');
   assert.equal(h.video.src, 'pending-main.m3u8');
+});
+
+test('1.0.3 merges date-scoped event details with selected-camera timeline and deduplicates tails', async () => {
+  const h = harness(); const requests = []; const date = '2026-12-30';
+  const tail = {start_ms:130000, edge_ms:150000, playlist:'/api/cameras/a/tail/index.m3u8', playable:true};
+  h.context.eachDay = () => [date]; h.context.fmtDay = () => date;
+  h.context.api.get = async (url, query) => {
+    requests.push([url, {...query}]);
+    if (url.endsWith('/timeline')) return {date, recordings:[A], tail, tails:[tail], events:[{id:1, camera_id:'cam-a', event_time:101000},{id:2, camera_id:'cam-a', event_time:110000}]};
+    return {events:[{id:1, camera_id:'cam-a', event_time:101000, extra:{source:'detail'}},{id:3, camera_id:'cam-b', event_time:120000},{id:4, camera_id:'cam-b', event_time:900001}]};
+  };
+  await h.dataLoad();
+  assert.equal(h.S._hasRecordingTail,true); assert.equal(h.S.replayTails.length,1);
+  assert.deepEqual(Array.from(h.S.replayAllEvents, ev => ev.id),[1,2,3]);
+  assert.equal(h.S.replayAllEvents[0].extra.source,'detail');
+  assert.deepEqual(requests, [['/api/cameras/cam-a/timeline',{date}],['/api/events',{limit:120,date_from:date,date_to:date}]]);
+});
+
+test('1.0.3 replays the tail at timestamp zero and does not call removed live-replay or switch to event clips', async () => {
+  const h = harness(); const requests = []; let hls;
+  h.S._hasRecordingTail = true; h.S.replayAt = 140000; h.S.replayEventId = 'ev';
+  h.S.replayTails = [{start:140000, end:150000, playable:true, url:'/api/cameras/a/tail/index.m3u8'}];
+  h.context.api.get = async (url) => { requests.push(url); return {}; };
+  h.context.attachHls = (video,url,key,muted,options) => {hls={url,options}; return true;};
+  await h.context.playReplaySource();
+  assert.equal(hls.url,h.S.replayTails[0].url); assert.equal(hls.options.startAt,0);
+  h.S.replayAt = 120000; await h.context.playReplaySource();
+  assert.equal(h.video.hidden,true); assert.equal(h.S.replayPlaying,false); assert.deepEqual(requests,[]);
 });
 
 test('timeline tail metadata loads and pending click seeks into its HLS playlist', async () => {
@@ -361,6 +388,17 @@ test('blank timeline seek force-refreshes before falling back to poster', async 
   assert.equal(refreshes, 1);
   assert.equal(h.video.src, '/api/recordings/A/download');
   assert.equal(h.S.replayEventId, null);
+});
+
+test('a delayed timeline click cannot replace a newer selection', async () => {
+  const h = harness(); const pending=[]; h.S.replaySegs=[A,B];
+  h.context.loadReplayData = () => new Promise((resolve) => pending.push(resolve));
+  const older=h.context.seekTimelinePoint(A.start+2000);
+  const latest=h.context.seekTimelinePoint(B.start+4000);
+  pending[1](); await latest; h.video.meta();
+  pending[0](); await older;
+  assert.equal(h.video.src,'/api/recordings/B/download');
+  assert.equal(h.video.currentTime,4);
 });
 
 

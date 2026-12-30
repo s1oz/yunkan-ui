@@ -191,6 +191,10 @@ export function installMock(api) {
     const method = (opts.method || "GET").toUpperCase();
     const { path: p, query } = parse(path);
     const body = opts.json || {};
+    const day = (value) => {
+      const d = new Date(value);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
 
     if (p === "/api/setup/status") return { phase: "complete", database: "sqlite" };
     if (p === "/api/auth/setup-status") return { needs_setup: false };
@@ -249,8 +253,10 @@ export function installMock(api) {
       const m = match(p, "/api/cameras/{id}/timeline");
       if (m) {
         return {
-          segments: DB.segments.map(withEnd),
-          events: DB.events.filter((e) => !m.id || e.camera_id === m.id),
+          date: query.date,
+          recordings: DB.segments.map(withEnd).filter((s) => !query.date || day(s.start_time) === query.date),
+          events: DB.events.filter((e) => e.camera_id === m.id && (!query.date || day(e.event_time) === query.date)),
+          tail: null, tails: [],
         };
       }
     }
@@ -281,7 +287,9 @@ export function installMock(api) {
       if (query.type) list = list.filter((e) => e.type === query.type);
       if (query.camera) list = list.filter((e) => e.camera_id === query.camera);
       if (query.q) list = list.filter((e) => (e.summary || "").includes(query.q));
-      return { items: list };
+      if (query.date_from) list = list.filter((e) => day(e.event_time) >= query.date_from);
+      if (query.date_to) list = list.filter((e) => day(e.event_time) <= query.date_to);
+      return { events: list };
     }
     if (p === "/api/events/unread-count") return { count: DB.events.filter((e) => e.unread || e.is_read === false).length };
     if (p === "/api/events/recent") {
@@ -309,6 +317,10 @@ export function installMock(api) {
         svg = svg.replace("</svg>", `${boxes}</svg>`);
       }
       return { blob: svgBlob(svg), stale: false };
+    }
+    {
+      const m = match(p, "/api/events/{id}/clip");
+      if (m) return { clip_available: false }; // Preview has no recorded video files.
     }
     {
       const m = match(p, "/api/events/{id}/track");

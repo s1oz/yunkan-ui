@@ -77,9 +77,11 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
   video.setAttribute("playsinline", "");
   video.volume = mediaVolume();
   const behind = Number(extra.secondsBehind || 0);
-  const startAt = Number(extra.startAt || 0);
+  const hasStart = Number.isFinite(extra.startAt);
+  const startAt = hasStart ? Math.max(0, extra.startAt) : null;
+  const live = !(behind > 0 || hasStart);
   const needVideo = extra.needVideo !== false;
-  const rec = { hls: null, video, url, live: !behind, source: extra.source || "" };
+  const rec = { hls: null, video, url, live, source: extra.source || "" };
   const timers = new Set();
   const removers = [];
   let disposed = false;
@@ -107,7 +109,7 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
   players.set(key, rec);
   let shown = false;
   let failed = false;
-  let positioned = !(behind > 0 || startAt > 0);
+  let positioned = live;
   let target = null;
   let pendingSeek = false;
   let started = false;
@@ -158,10 +160,9 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
     if (!shown && shouldPlay()) fail();
   };
   if (window.Hls && window.Hls.isSupported()) {
-    const live = !behind;
     const hls = new window.Hls({
       enableWorker: true,
-      startPosition: behind > 0 ? -behind : (startAt > 0 ? startAt : -1),
+      startPosition: behind > 0 ? -behind : (hasStart ? startAt : -1),
       lowLatencyMode: live,
       liveSyncDuration: live ? 2 : Math.max(1, behind),
       liveMaxLatencyDuration: live ? 8 : undefined,
@@ -222,5 +223,4 @@ export function catchUpLive(p) {
   } catch {}
   return false;
 }
-
 

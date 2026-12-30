@@ -201,7 +201,6 @@ function loadLivePrefs() {
   try { S.livePrefs = JSON.parse(localStorage.getItem(LIVE_KEY) || "{}") || {}; }
   catch { S.livePrefs = {}; }
   if (!S.livePrefs.cams) S.livePrefs.cams = {};
-  if (S.livePrefs.source !== "sub") S.livePrefs.source = "main";
   if (typeof S.livePrefs.muted !== "boolean") S.livePrefs.muted = true;
   const vol = Number(S.livePrefs.volume);
   S.livePrefs.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 1;
@@ -242,11 +241,8 @@ function ensureDefaultLiveAudio() {
 function livePref(id) {
   const g = S.livePrefs || {};
   const p = (g.cams && g.cams[id]) || {};
-  const userSub = p.userSource === true && p.source === "sub";
   return {
-    source: userSub ? "sub" : "main",
     muted: typeof p.muted === "boolean" ? p.muted : (typeof g.muted === "boolean" ? g.muted : true),
-    userSource: p.userSource === true,
   };
 }
 function setLivePref(id, patch) {
@@ -584,13 +580,11 @@ function paintLiveEvent(ev) {
     }
   }
   if (route === "replay") {
-    S.replayAllEvents = [ev, ...(S.replayAllEvents || []).filter((e) => String(e.id) !== String(ev.id))];
-    const rail = $(".jump-rail");
-    if (rail) {
-      rail.innerHTML = replayRailHtml();
-      hydrate(rail);
+    const when = toMs(ev.event_time);
+    if (!S._hasRecordingTail || (when >= S.tlStart && when <= S.tlEnd)) {
+      S.replayAllEvents = [ev, ...(S.replayAllEvents || []).filter((e) => String(e.id) !== String(ev.id))];
+      if ($("#tl")) refreshTimelineDom();
     }
-    if ($("#tl")) refreshTimelineDom();
   }
   syncUnreadUi();
   const when = toMs(ev.event_time);
@@ -881,12 +875,6 @@ function bindClock() {
   clockTimer = setInterval(tick, 1000);
 }
 
-function pickStream(grant, source) {
-  if (!grant) return null;
-  if (source === "sub" && grant.detect && (grant.detect.stream || grant.detect.app)) return grant.detect;
-  return grant.live || grant;
-}
-
 function streamHls(grant, streamObj) {
   if (!grant || !streamObj) return "";
   if (streamObj.hls_url) return streamObj.hls_url;
@@ -899,10 +887,9 @@ function streamHls(grant, streamObj) {
   return token ? `${path}?token=${encodeURIComponent(token)}` : path;
 }
 
-function hlsFromGrant(grant, source = "main") {
+function hlsFromGrant(grant) {
   if (!grant) return "";
-  const live = pickStream(grant, source) || {};
-  return streamHls(grant, live) || grant.hls_url || grant.url || "";
+  return streamHls(grant, grant.live || grant) || grant.hls_url || grant.url || "";
 }
 
 function aacHlsFromGrant(grant) {
@@ -937,11 +924,6 @@ async function ensureGrant(id, force = false) {
   });
   S._grantWait[id] = p;
   return p;
-}
-
-async function grantLive(id, source) {
-  const g = await ensureGrant(id);
-  return hlsFromGrant(g, source || livePref(id).source || "main");
 }
 
 function prefetchGrants() {
@@ -1121,6 +1103,8 @@ function markEventReadLocal(id) {
   };
   S.recent.forEach(touch);
   S.events.forEach(touch);
+  S.replayAllEvents.forEach(touch);
+  S._replayDatedEvents?.forEach(touch);
   if (S.event) touch(S.event);
   if (S.eventPop) touch(S.eventPop);
   if (changed && S.unread > 0) S.unread -= 1;
@@ -1459,7 +1443,7 @@ function revealTileVideo(tile) {
 }
 
 function mosaicSoundAllowed() {
-  return document.body.classList.contains("yk-home");
+  return document.body.classList.contains("yk-home") && !$("#event-video-dialog[open]");
 }
 function parkMosaicAudio() {
   $$("#home-keep video, #home-keep audio").forEach((el) => {
@@ -1556,11 +1540,6 @@ async function recoverMosaicLive(forceRestart = false) {
       if (!id) continue;
       const p = players.get("tile-" + id);
       if (!restart && p && p.video && p.video.videoWidth > 0) {
-        const want = livePref(id).source;
-        if (p.source && p.source !== want && p.source !== "sub-ephemeral") {
-          await applyTileLive(id, tile);
-          continue;
-        }
         catchUpLive(p);
         applyTileSound(id, tile, tileWantsSound(id));
         continue;
@@ -1585,53 +1564,41 @@ async function focusTileAudio(id, tile) {
 
 async function applyTileLive(id, tile) {
   const video = tileVideo(tile);
-  const pref = livePref(id);
-  const srcBtn = $("[data-act=tile-src]", tile);
+  const status = $("[data-main-status]", tile);
   const muteBtn = $("[data-act=tile-mute]", tile);
-  if (srcBtn) srcBtn.textContent = pref.source === "main" ? "主码流" : "子码流";
   if (muteBtn) muteBtn.textContent = tileWantsSound(id) ? "有声" : "已静音";
   if (!feat("live", "hls") || !video) return false;
+  const unavailable = () => {
+    showTileSnap(tile);
+    stopPlayer("aac-" + id);
+    if (status) status.textContent = "主码流不可用";
+  };
   try {
     const grant = await ensureGrant(id);
-    const url = hlsFromGrant(grant, pref.source);
+    if (!tile.isConnected) return false;
+    const url = hlsFromGrant(grant);
     const cur = players.get("tile-" + id);
     if (cur && cur.url === url && isTilePlaying(tile)) {
       applyTileSound(id, tile, tileWantsSound(id));
       return true;
     }
-    if (!url) { showTileSnap(tile); toast("该路暂无直播流", "bad"); return false; }
-    let failed = false;
+    if (!url) { unavailable(); return false; }
+    if (status) status.textContent = "主码流";
     video.muted = true;
     video.volume = mediaVolume();
-    const onLive = () => {
-      revealTileVideo(tile);
-      applyTileSound(id, tile, tileWantsSound(id));
-    };
-    attachHls(video, url, "tile-" + id, true, {
-      source: pref.source,
-      onPlay: onLive,
-      onFail: () => {
-        if (failed) return;
-        failed = true;
-        showTileSnap(tile);
-        stopPlayer("aac-" + id);
-        if (pref.source === "main") {
-          if (srcBtn) srcBtn.textContent = "主码流";
-          const subUrl = hlsFromGrant(S.grants && S.grants[id], "sub");
-          if (subUrl && subUrl !== url) {
-            attachHls(video, subUrl, "tile-" + id, true, {
-              source: "sub-ephemeral",
-              onPlay: onLive,
-              onFail: () => showTileSnap(tile),
-            });
-          }
-        }
+    const attached = attachHls(video, url, "tile-" + id, true, {
+      source: "main",
+      onPlay: () => {
+        if (status) status.textContent = "主码流";
+        revealTileVideo(tile);
+        applyTileSound(id, tile, tileWantsSound(id));
       },
+      onFail: unavailable,
     });
-    return true;
-  } catch (ex) {
-    showTileSnap(tile);
-    toast(ex.message || "直播失败", "bad");
+    if (!attached) unavailable();
+    return attached;
+  } catch {
+    if (tile.isConnected) unavailable();
     return false;
   }
 }
@@ -1679,6 +1646,7 @@ function tileLayoutStyle(id) {
 const TYPE_ZH = {
   person: "人员", vehicle: "车辆", car: "车辆", pet: "宠物", cat: "猫", dog: "狗",
   bird: "鸟", face: "人脸", motion: "移动", fall: "跌倒", gesture: "手势",
+  zone_transition: "区域进出", cry: "哭声",
 };
 
 function eventKind(ev) {
@@ -1790,8 +1758,17 @@ function eventCard(ev, opts = {}) {
         <b class="ev-l1" title="${esc(l1)}"><span class="ev-name">${esc(l1)}</span>${ev.unread ? `<span class="pill accent ev-unread">未读</span>` : ""}</b>
         <i class="ev-l2">${esc(l2)}</i>
         <i class="ev-l3">${esc(l3)}</i>
+        ${opts.actions && ev.id != null ? `<div class="ev-actions">
+          <button class="chip" type="button" data-act="open-ev" data-id="${esc(ev.id)}">事件</button>
+          ${eventVideoButton(ev)}
+        </div>` : ""}
       </div>
     </div>`;
+}
+
+function eventVideoButton(ev) {
+  return ev?.id != null && feat("events", "event-video")
+    ? `<button class="chip" type="button" data-act="event-video" data-id="${esc(ev.id)}">事件视频</button>` : "";
 }
 
 function homeMosaicHtml(recent) {
@@ -1800,7 +1777,6 @@ function homeMosaicHtml(recent) {
     <div class="protect ${S.railOn ? "" : "rail-off"} ${S.layoutLock ? "layout-lock" : ""}">
       <div class="mosaic" id="mosaic">${S.cameras.map((c) => {
         const id = camId(c);
-        const pref = livePref(id);
         const sounding = tileWantsSound(id);
         return `<div class="mtile ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
           <div class="media">
@@ -1809,7 +1785,7 @@ function homeMosaicHtml(recent) {
             <video class="live-aac" playsinline muted autoplay></video>
           </div>
           <div class="tile-tools">
-            <button data-act="tile-src" data-id="${esc(id)}">${pref.source === "main" ? "主码流" : "子码流"}</button>
+            <span class="tile-stream" data-main-status>主码流</span>
             <button data-act="tile-mute" data-id="${esc(id)}">${sounding ? "有声" : "已静音"}</button>
             ${volHtml("tile-vol")}
           </div>
@@ -1829,7 +1805,7 @@ function homeMosaicHtml(recent) {
           <button class="btn sm ghost" data-act="reset-layout">重置布局</button>
           <button class="btn icon ghost" data-act="toggle-rail" title="折叠事件栏">${I.panel}</button>
         </div>
-        <div class="rail-list">${list.map((ev) => eventCard(ev)).join("") || `<div class="empty">暂无事件</div>`}</div>
+        <div class="rail-list">${list.map((ev) => eventCard(ev, { actions: true })).join("") || `<div class="empty">暂无事件</div>`}</div>
       </aside>
     </div>`;
 }
@@ -1837,7 +1813,7 @@ function homeMosaicHtml(recent) {
 function refreshHomeRail() {
   const list = [...(S.recent || [])].sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
   const rail = $("#home-keep .rail-list");
-  if (rail) rail.innerHTML = list.map((ev) => eventCard(ev)).join("") || `<div class="empty">暂无事件</div>`;
+  if (rail) rail.innerHTML = list.map((ev) => eventCard(ev, { actions: true })).join("") || `<div class="empty">暂无事件</div>`;
   const pill = $("#home-keep .rail-h .pill");
   if (pill) pill.textContent = String(list.length);
 }
@@ -1859,13 +1835,14 @@ function eventStageHtml(ev) {
       <span class="tiny" style="color:#fff">${esc([ev.camera_name || "", eventDir(ev) ? `(${eventDir(ev)})` : "", eventKind(ev), eventScore(ev), eventAgo(ev), fmtTime(ev.event_time)].filter(Boolean).join("  "))}</span>
       <button class="chip ${S.showBoxes ? "on" : ""}" data-act="toggle-boxes">检测框</button>
       <button class="chip ${S.showTrack ? "on" : ""}" data-act="toggle-track">运动轨迹</button>
+      ${eventVideoButton(ev)}
       ${isOn(S.addons, "replay") ? `<button class="btn sm primary" data-act="jump-replay" data-cam="${esc(ev.camera_id || "")}" data-ts="${esc(ev.event_time || "")}" data-eid="${esc(ev.id)}">跳转回放</button>` : ""}
       <span class="tiny" style="color:#fff">滚轮缩放 · 拖动平移</span>
     </div>`;
 }
 
 function eventsPage() {
-  const types = [["", "全部"], ["person", "人物"], ["vehicle", "车辆"], ["pet", "宠物"], ["face", "人脸"], ["motion", "移动"]];
+  const types = [["", "全部"], ["person", "人物"], ["vehicle", "车辆"], ["pet", "宠物"], ["face", "人脸"], ["motion", "移动"], ["zone_transition", "区域进出"], ["cry", "哭声"]];
   const ev = S.event || S.events[0];
   return chrome(`
     <div class="ev-stage">
@@ -2108,7 +2085,7 @@ function eachDay(a, b) {
   const out = [];
   const s = new Date(`${fmtDay(a)}T00:00:00`);
   const e = new Date(`${fmtDay(b)}T00:00:00`);
-  for (let t = s.getTime(); t <= e.getTime(); t += 86400000) out.push(fmtDay(new Date(t)));
+  for (; s <= e; s.setDate(s.getDate() + 1)) out.push(fmtDay(s));
   return out;
 }
 
@@ -2162,6 +2139,7 @@ async function loadReplayData({ force = false } = {}) {
   // active tail fresh until that segment has had time to seal.
   const nearEdge = !cachedMax || Date.now() - cachedMax < 35 * 60 * 1000;
   const ttl = nearEdge ? 10 * 1000 : 60 * 1000;
+  let timelineEvents = cached?.events || [];
   if (cached && !force && Date.now() - (cached.at || 0) < ttl) {
     S.replaySegs = cached.segs;
     S.replayTails = cached.tails || [];
@@ -2173,12 +2151,16 @@ async function loadReplayData({ force = false } = {}) {
       const days = eachDay(S.tlStart, S.tlEnd);
       const results = await Promise.all(days.map(async (date) => {
         try {
-          return {date, entry: await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, {
-            date, start_date: startDate, end_date: endDate,
-          })};
+          return {date, entry: await api.get(`/api/cameras/${encodeURIComponent(cam)}/timeline`, { date })};
         } catch (error) { return {date, error}; }
       }));
-      const entries = results.filter((item) => item.entry).map((item) => item.entry);
+      if (!current()) return;
+      const daysByDate = Object.fromEntries(results.flatMap(({date, entry}) => {
+        const value = entry ?? cached?.days?.[date];
+        return value ? [[date, value]] : [];
+      }));
+      const entries = Object.values(daysByDate);
+      if (entries.some((entry) => "tails" in entry || "recording_session" in entry)) S._hasRecordingTail = true;
       const failedDays = results.filter((item) => item.error).map((item) => item.date);
       failed = failedDays.length > 0;
       const pick = (entry, keys) => {
@@ -2193,7 +2175,7 @@ async function loadReplayData({ force = false } = {}) {
           return true;
         });
       };
-      const recordings = entries.flatMap((entry) => pick(entry, ["recordings", "segments"]));
+      const recordings = pick({ recordings: entries.flatMap((entry) => pick(entry, ["recordings", "segments"])) }, ["recordings"]);
       const tails = entries.flatMap((entry) => [
         ...pick(entry, ["tails"]),
         ...(entry?.tail && typeof entry.tail === "object" ? [entry.tail] : []),
@@ -2202,25 +2184,51 @@ async function loadReplayData({ force = false } = {}) {
         recordings,
         // Keep the normalized alias for older local helpers/backends.
         segments: recordings,
-        events: entries.flatMap((entry) => pick(entry, ["events"])),
+        events: pick({ events: entries.flatMap((entry) => pick(entry, ["events"])) }, ["events"]),
         tails,
-        recording_session: entries.find((entry) => entry?.recording_session)?.recording_session,
+        days: daysByDate,
       };
     } catch { failed = true; data = {segments: [], tails: []}; }
     if (!current()) return;
     const next = parseSegs(data);
     const tails = parseReplayTails(data);
+    timelineEvents = data.events || [];
     if (next.length || tails.length || !cached || !failed) {
       S.replaySegs = next;
       S.replayTails = tails;
-      S._segCache = { key: segKey, segs: next, tails, at: Date.now() };
+      S._segCache = { key: segKey, segs: next, tails, events: timelineEvents, days: data.days, at: failed ? 0 : Date.now() };
     } else {
       // 空响应/瞬时失败时保留旧列表，避免回放区被清空。
       S.replaySegs = cached.segs;
       S.replayTails = cached.tails || [];
+      timelineEvents = cached.events || [];
     }
   }
-  if (!S.replayAllEvents.length || Date.now() - (S._replayEvAt || 0) > 20000) {
+  if (S._hasRecordingTail) {
+    const key = `${startDate}|${endDate}`;
+    if (S._replayEventKey !== key || Date.now() - (S._replayEvAt || 0) > 20000) {
+      let events;
+      try { events = eventList(await api.get("/api/events", { limit: 120, date_from: startDate, date_to: endDate })); } catch {}
+      if (!current()) return;
+      if (events) {
+        S._replayDatedEvents = events;
+        S._replayEventKey = key;
+        S._replayEvAt = Date.now();
+      }
+    }
+    // Timeline events are complete for the selected camera even if the global list is capped.
+    const dated = S._replayEventKey === key ? S._replayDatedEvents : S.recent;
+    const events = new Map(eventList(timelineEvents).map((ev) => [String(ev.id), ev]));
+    for (const ev of [...(dated || []), ...(S.recent || [])]) {
+      const id = String(ev.id);
+      events.set(id, { ...ev, ...events.get(id), extra: { ...parseExtra(ev), ...parseExtra(events.get(id)) } });
+    }
+    S.replayAllEvents = [...events.values()].filter((ev) => {
+      const t = toMs(ev.event_time);
+      return t >= S.tlStart && t <= S.tlEnd;
+    });
+    if (current() && !S.tripwires) void loadTripwires();
+  } else if (!S.replayAllEvents.length || Date.now() - (S._replayEvAt || 0) > 20000) {
     let evs = [];
     try { evs = eventList(await api.get("/api/events", { limit: 120 })); } catch {}
     if (!evs.length) evs = S.recent.slice();
@@ -2276,6 +2284,7 @@ function timelineInner() {
         const r = Math.min(100, tlPct(tail.end));
         return r <= l ? "" : `<div class="tl-seg tl-live" style="left:${l}%;width:${Math.max(0.15, r - l)}%" title="正在写入的录像（点击可回放）"></div>`;
       }).join("");
+      if (S._hasRecordingTail) return "";
       if (!m || now <= m || now - m > 35 * 60 * 1000) return "";
       const l = Math.max(0, tlPct(m));
       const r = Math.min(100, tlPct(now));
@@ -2316,6 +2325,7 @@ function replayRailHtml() {
       </div>
       <div class="rail-list">${railEvs.slice(0, 80).map((e) => eventCard(e, {
         act: "tl-jump",
+        actions: true,
         extra: String(e.id) === String(S.replayEventId) ? "sel" : "",
         attrs: `data-ms="${toMs(e.event_time)}" data-cam="${esc(e.camera_id || "")}" data-eid="${esc(e.id)}"`,
       })).join("") || `<div class="empty">窗口内无事件</div>`}</div>`;
@@ -2330,6 +2340,7 @@ function replayPage() {
     <div class="replay-shell">
     <div class="toolbar" style="padding:8px 12px;margin:0;background:var(--bg2);border-bottom:1px solid var(--line)">
       <button class="btn sm ${S.replayLive ? "primary" : ""}" data-act="go-live">${S.replayLive ? "实时中" : "实时"}</button>
+      <span class="pill" data-rp-stream>${S.replayLive || !S._hasRecordingTail ? "主码流" : "录像原始画质"}</span>
       <div class="cam-pills">${S.cameras.map((c) => {
         const id = camId(c);
         return `<button class="rp-cam ${S.replayCam === id ? "on" : ""}" data-act="rp-cam" data-id="${esc(id)}">${esc(camName(c))}</button>`;
@@ -2401,6 +2412,19 @@ function refreshTimelineDom() {
     times[2].textContent = fmtStamp(S.tlEnd);
   }
   refreshTimelineHead();
+  refreshReplayRail();
+}
+
+function refreshReplayRail() {
+  const rail = $(".jump-rail");
+  const key = `${S.replayCam}|${S.replayEvAll}|${S.replayEventId}`;
+  if (!rail || (rail._rows === S.replayAllEvents && rail._key === key)) return;
+  const scroll = $(".rail-list", rail)?.scrollTop || 0;
+  rail._rows = S.replayAllEvents;
+  rail._key = key;
+  rail.innerHTML = replayRailHtml();
+  $(".rail-list", rail).scrollTop = scroll;
+  void hydrate(rail);
 }
 
 function idsPage(people, pets, visits) {
@@ -2682,6 +2706,7 @@ function eventPopHtml(ev) {
       <div class="evpop-f">
         <button class="chip ${S.showBoxes ? "on" : ""}" data-act="toggle-boxes">检测框</button>
         <button class="chip ${S.showTrack ? "on" : ""}" data-act="toggle-track">运动轨迹</button>
+        ${eventVideoButton(ev)}
         ${isOn(S.addons, "replay") ? `<button class="btn sm primary" data-act="jump-replay" data-cam="${esc(ev.camera_id || "")}" data-ts="${esc(ev.event_time || "")}" data-eid="${esc(ev.id)}">跳转回放</button>` : ""}
         ${feat("events", "feedback") ? `
           <button class="btn sm" data-act="fb" data-id="${ev.id}" data-v="correct">正确</button>
@@ -2694,38 +2719,133 @@ function eventPopHtml(ev) {
 }
 
 function closeEventPop() {
+  S._eventPopGen = (S._eventPopGen || 0) + 1;
   $("#evpop")?.remove();
   S.eventPop = null;
 }
 
 async function showEventPop(id) {
-  const account = S._accountGen;
   if (!id) return;
-  let ev = S.recent.find((x) => String(x.id) === String(id)) || S.events.find((x) => String(x.id) === String(id));
+  const account = S._accountGen, renderGen = S._renderGen;
+  const gen = S._eventPopGen = (S._eventPopGen || 0) + 1;
+  const current = () => S._accountGen === account && S._renderGen === renderGen && S._eventPopGen === gen;
+  let ev = [...S.recent, ...S.events, ...S.replayAllEvents].find((x) => String(x.id) === String(id));
   try {
-    const d = await api.get(`/api/events/${id}`);
+    const d = await api.get(`/api/events/${encodeURIComponent(id)}`);
     if (d) {
       const n = normEvent(d);
       ev = { ...(ev || {}), ...n, extra: { ...parseExtra(ev), ...parseExtra(n) } };
-      if (S._accountGen !== account) return;
+      if (!current()) return;
       S.eventExtra[n.id] = parseExtra(ev);
     }
   } catch {}
-  if (!ev) return;
-  if (S._accountGen !== account) return;
+  if (!current()) return;
+  if (!ev) { toast("事件详情暂不可用", "bad"); return; }
   await markEventRead(id);
-  if (S._accountGen !== account) return;
+  if (!current()) return;
   ev.unread = false;
-  if (S._accountGen !== account) return;
   S.eventPop = ev;
   await loadEventTrack(ev);
-  if (S._accountGen !== account) return;
+  if (!current()) return;
   zoomMap.delete("evpop");
   $("#evpop")?.remove();
   root.insertAdjacentHTML("beforeend", eventPopHtml(ev));
   bindEventOverlay($("#evpop"));
   await hydrate($("#evpop"));
   bindEventOverlay($("#evpop"));
+}
+
+function closeEventVideo(resume = true) {
+  const dialog = $("#event-video-dialog");
+  if (!dialog) return;
+  dialog.close();
+  dialog.remove();
+  dialog.stopClip();
+  if (resume) dialog.resumeBackground();
+}
+
+async function showEventVideo(id) {
+  if (!id) return;
+  closeEventVideo();
+  const ev = [...S.recent, ...S.events, ...S.replayAllEvents].find((row) => String(row.id) === String(id));
+  root.insertAdjacentHTML("beforeend", `<dialog class="event-video-dialog" id="event-video-dialog" aria-labelledby="event-video-title">
+    <div class="evpop-h"><b id="event-video-title">事件视频${ev ? ` · ${esc(eventKind(ev))}` : ""}</b><div class="grow"></div>
+      <button class="btn icon ghost" type="button" data-act="close-event-video" aria-label="关闭事件视频" autofocus>${I.x}</button></div>
+    <video controls playsinline hidden></video><p class="muted empty" role="status">正在加载事件视频…</p>
+  </dialog>`);
+  const dialog = $("#event-video-dialog");
+  const video = $("video", dialog), status = $("[role=status]", dialog);
+  const controller = new AbortController();
+  const current = () => dialog.isConnected && !controller.signal.aborted;
+  let clipStart = 0, clipEnd = null, fallback = false, clip, startup;
+  const background = [$("#rp-video"), $("#rp-aac")].filter((el) => el && !el.paused);
+  const homeAudio = S.liveAudioId && $$("#home-keep .mtile").find((tile) => tile.dataset.id === S.liveAudioId);
+  dialog.stopClip = () => {
+    clearTimeout(startup);
+    controller.abort();
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  };
+  dialog.resumeBackground = () => {
+    for (const el of background) if (el.isConnected && S.replayPlaying) el.play().catch(() => {});
+    if (homeAudio?.isConnected) applyTileSound(homeAudio.dataset.id, homeAudio, tileWantsSound(homeAudio.dataset.id));
+  };
+  dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeEventVideo(); });
+  dialog.addEventListener("click", (e) => { if (e.target === dialog) closeEventVideo(); });
+  dialog.showModal();
+  for (const el of background) el.pause();
+  if (homeAudio) applyTileSound(homeAudio.dataset.id, homeAudio, false);
+  const showError = (message) => {
+    clearTimeout(startup);
+    video.hidden = true; video.pause(); video.removeAttribute("src"); video.load();
+    status.hidden = false; status.textContent = message;
+  };
+  const load = (url) => {
+    clearTimeout(startup);
+    startup = setTimeout(() => { if (current()) showError("事件视频加载超时，请关闭后重试"); }, 10000);
+    video.src = url;
+  };
+  const fromRecording = () => {
+    if (fallback || !clip?.recording_id || !Number.isFinite(clip.seek_ms) || !(clip.end_ms > clip.seek_ms)) return false;
+    fallback = true;
+    clipStart = clip.seek_ms / 1000;
+    clipEnd = clip.end_ms / 1000;
+    load(`/api/recordings/${encodeURIComponent(clip.recording_id)}/download#t=${clipStart},${clipEnd}`);
+    return true;
+  };
+  video.addEventListener("loadedmetadata", () => {
+    if (!current()) return;
+    if (fallback) video.currentTime = clipStart;
+  });
+  video.addEventListener("loadeddata", () => {
+    if (!current()) return;
+    clearTimeout(startup);
+    video.hidden = false; status.hidden = true;
+    playMedia(video, true, current);
+  });
+  video.addEventListener("seeking", () => {
+    if (fallback && video.currentTime < clipStart) video.currentTime = clipStart;
+  });
+  video.addEventListener("timeupdate", () => {
+    if (clipEnd != null && video.currentTime >= clipEnd) {
+      video.pause();
+      if (video.currentTime > clipEnd) video.currentTime = clipEnd;
+    }
+  });
+  video.addEventListener("error", () => {
+    if (!current() || !video.getAttribute("src")) return;
+    if (!fromRecording()) showError("事件视频无法播放，仍可尝试跳转录像回放");
+  });
+  try {
+    clip = await api.request(`/api/events/${encodeURIComponent(id)}/clip`, { signal: controller.signal, timeoutMs: 8000 });
+    if (!current()) return;
+    if (clip?.pending) showError("事件视频正在生成，请稍后重试");
+    else if (clip?.clip_available) load(`/api/events/${encodeURIComponent(id)}/clip/video`);
+    else if (!fromRecording()) showError("该事件暂无可播放的视频");
+  } catch (ex) {
+    if (current()) showError(ex.status === 404 ? "该事件暂无可播放的视频" : "事件视频信息加载失败，请重试");
+  }
 }
 
 function msFromTimelineEvent(e, tl) {
@@ -2741,6 +2861,8 @@ function setReplayLiveUi(on) {
     btn.classList.toggle("primary", S.replayLive);
     btn.textContent = S.replayLive ? "实时中" : "实时";
   }
+  const stream = $("[data-rp-stream]");
+  if (stream) stream.textContent = S.replayLive || !S._hasRecordingTail ? "主码流" : "录像原始画质";
   const wrap = $(".player-wrap");
   if (!wrap) return;
   const badge = $(".live-badge", wrap);
@@ -2766,9 +2888,7 @@ async function jumpTlEvent(el) {
   if (cam) S.replayCam = cam;
   const outside = ms < S.tlStart || ms > S.tlEnd;
   if (outside) panTlTo(ms, "center");
-  if (camChanged || outside) await loadReplayData();
-  else if (!segAt(ms)?.seg?.id) await loadReplayData({ force: true });
-  await seekReplay(ms, { eventId: el.dataset.eid || null });
+  await seekReplay(ms, { eventId: el.dataset.eid || null, force: camChanged || outside });
 }
 
 async function skipReplay(deltaMs) {
@@ -2776,51 +2896,40 @@ async function skipReplay(deltaMs) {
   let t = (S.replayAt || Date.now()) + delta;
   if (t > Date.now()) t = Date.now();
   const span = Math.max(1, S.tlEnd - S.tlStart);
-  if (t < S.tlStart || t > S.tlEnd) {
+  const outside = t < S.tlStart || t > S.tlEnd;
+  if (outside) {
     S.tlStart = t - span * 0.5;
     S.tlEnd = S.tlStart + span;
-    await loadReplayData();
   }
-  await seekReplay(t);
+  await seekReplay(t, { keepEvent: true, force: outside });
 }
 
 async function seekReplay(ms, opts = {}) {
+  const seek = S._replaySeek = (S._replaySeek || 0) + 1;
+  const render = S._renderGen;
+  const current = () => seek === S._replaySeek && render === S._renderGen;
+  resetReplayMedia();
+  // Refresh once for blank spots, a new camera, or an explicit timeline click.
+  const hasRecording = !!segAt(ms)?.seg?.id;
+  const hasTail = (S.replayTails || []).some((tail) => tail.playable && ms >= tail.start && ms <= tail.end);
+  if (opts.force || (!opts.live && !hasRecording && !hasTail)) await loadReplayData({ force: true });
+  if (!current()) return;
   S.replayAt = ms;
   S.replayPlaying = true;
+  const toggle = $("[data-act=rp-toggle]");
+  if (toggle) toggle.textContent = "暂停";
   if (opts.live) setReplayLiveUi(true);
   else {
     setReplayLiveUi(false);
     if (!opts.keepEvent) S.replayEventId = opts.eventId || null;
   }
-  // A blank click can land on a segment omitted by a stale/partial timeline
-  // response. Refresh the current day window before falling back to a still.
-  const hasRecording = !!segAt(ms)?.seg?.id;
-  const hasTail = (S.replayTails || []).some((tail) => tail.playable && ms >= tail.start && ms <= tail.end);
-  if (!opts.live && !hasRecording && !hasTail) await loadReplayData({force: true});
   refreshTimelineDom();
   await playReplaySource();
-  tickReplay();
+  if (current()) tickReplay();
 }
 
 async function seekTimelinePoint(ms) {
-  // A manual timeline click must resolve the recording first.  Falling straight
-  // through to live-replay at the live edge only produces a current snapshot
-  // when the live endpoint has no HLS URL, even though the timeline has a
-  // playable recording segment for that timestamp.
-  await loadReplayData({ force: true });
-  const hit = segAt(ms);
-  if (hit?.seg?.id) {
-    S.replayAt = ms;
-    S.replayPlaying = true;
-    S.replayEventId = null;
-    setReplayLiveUi(false);
-    resetReplayMedia();
-    refreshTimelineDom();
-    await playRecording($("#rp-video"), $("#rp-poster"), hit.seg.id, hit.offset, hit.seg);
-    tickReplay();
-    return;
-  }
-  await seekReplay(ms);
+  await seekReplay(ms, { force: true });
 }
 
 function stopReplayAac() {
@@ -2842,15 +2951,16 @@ async function playReplayLive(video, poster, cam, valid) {
   const grant = await ensureGrant(cam);
   if (!valid()) return true;
   // Replay always uses the main stream, independent of the live-tile preference.
-  const url = hlsFromGrant(grant, "main");
+  const url = hlsFromGrant(grant);
   const aacUrl = aacHlsFromGrant(grant);
   if (!url) return false;
   video.volume = mediaVolume();
-  attachHls(video, url, "replay", !!aacUrl, {
+  const attached = attachHls(video, url, "replay", !!aacUrl, {
     shouldPlay: () => S.replayPlaying,
     onPlay: () => { if (!valid()) return; video.hidden = false; if (poster) poster.hidden = true; },
-    onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); },
+    onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); replayStopped(); toast("主码流不可用", "bad"); },
   });
+  if (!attached) return false;
   if (aacUrl) {
     const aac = $("#rp-aac") || video;
     if (aac !== video) {
@@ -2943,7 +3053,7 @@ function bindReplayMedia(video, gen, { seg = null, base = S.replayAt, offset = 0
   const watchdog = setInterval(() => {
     if (!ctx.valid() || ctx.terminal || ctx.advancing) return;
     const now = Date.now();
-    if (!S.replayPlaying || video.seeking || (typeof document !== "undefined" && document.hidden)) {
+    if (!S.replayPlaying || video.seeking || (typeof document !== "undefined" && document.hidden) || $("#event-video-dialog[open]")) {
       started = lastProgress = now; lastTime = video.currentTime; return;
     }
     onTime();
@@ -2971,21 +3081,29 @@ async function advanceReplaySegment(ctx) {
     .filter((s) => s.id && String(s.id) !== String(ctx.seg.id) &&
       s.start > ctx.seg.start && s.end > ctx.seg.end && s.end <= Date.now() + 2000)
     .sort((a, b) => a.start - b.start || a.end - b.end)[0];
+  const nextTail = () => (S.replayTails || []).filter((t) => t.playable && t.end > ctx.seg.end && t.start >= ctx.seg.end - 1500)
+    .sort((a, b) => a.start - b.start)[0];
   try {
     let next = nextSegment();
-    if (!next && !ctx.refreshed) {
+    let tail = next ? null : nextTail();
+    if (!next && !tail && !ctx.refreshed) {
       ctx.refreshed = true;
       S.tlEnd = Math.max(S.tlEnd, ctx.seg.end + 86400000);
       await replayDeadline(loadReplayData({ force: true }), 12000);
       if (!ctx.valid()) return;
       next = nextSegment();
+      tail = next ? null : nextTail();
     }
     if (!ctx.valid()) return;
-    if (!next) { ctx.terminal = true; replayStopped(); return; }
-    S.replayAt = next.start;
+    if (!next && !tail) { ctx.terminal = true; replayStopped(); return; }
+    S.replayAt = next ? next.start : Math.max(ctx.seg.end, tail.start);
     // Identity selection avoids SEG_EDGE_MS selecting the ended segment again.
     resetReplayMedia();
-    await playRecording(ctx.video, $("#rp-poster"), next.id, 0, next);
+    if (next) await playRecording(ctx.video, $("#rp-poster"), next.id, 0, next);
+    else {
+      stopPlayer("replay");
+      playReplayTail(ctx.video, $("#rp-poster"), tail, (S.replayAt - tail.start) / 1000);
+    }
     refreshTimelineDom();
     if (S.replayPlaying) tickReplay();
   } catch {
@@ -3053,17 +3171,19 @@ function playReplayTail(video, poster, tail, offset) {
   video.hidden = false;
   if (poster) poster.hidden = true;
   unmuteReplay(video); applySpeed(video);
-  attachHls(video, tail.url, "replay", false, {
+  const onFail = () => {
+    if (!ctx.valid()) return;
+    ctx.terminal = true; video.pause(); replayStopped(); showPoster(poster, S.replayCam); video.hidden = true;
+    toast("正在写入的录像加载失败，请重新点击时间轴重试", "bad");
+  };
+  const attached = attachHls(video, tail.url, "replay", false, {
     startAt: offset,
     shouldPlay: () => S.replayPlaying,
     onPlay: () => { if (!ctx.valid()) return; ctx.ready = true; applySpeed(video); if (!S.replayPlaying) video.pause(); },
-    onFail: () => {
-      if (!ctx.valid()) return;
-      ctx.terminal = true; video.pause(); replayStopped(); showPoster(poster, S.replayCam);
-      if (typeof toast === "function") toast("正在写入的录像加载失败，请重新点击时间轴重试", "bad");
-    },
+    onFail,
   });
-  return true;
+  if (attached === false) onFail();
+  return attached;
 }
 
 async function playReplaySource(retry = true) {
@@ -3086,6 +3206,7 @@ async function playReplaySource(retry = true) {
     stopReplayAac();
     showPoster(poster, cam);
     video.hidden = true;
+    if (S.replayPlaying) { replayStopped(); toast("主码流不可用", "bad"); }
     if (S._liveSnap) clearInterval(S._liveSnap);
     S._liveSnap = setInterval(() => showPoster(poster, cam), 700);
     return;
@@ -3107,13 +3228,20 @@ async function playReplaySource(retry = true) {
     playReplayTail(video, poster, tail, Math.max(0, (t - tail.start) / 1000));
     return;
   }
+  if (S._hasRecordingTail) {
+    stopPlayer("replay");
+    showPoster(poster, cam);
+    video.hidden = true;
+    if (S.replayPlaying) { replayStopped(); toast("该时刻暂无可播放录像", "bad"); }
+    return;
+  }
 
   try {
     const lr = await api.get(`/api/cameras/${encodeURIComponent(cam)}/live-replay`, { ts: Math.round(t) });
     if (!valid()) return;
     if (lr?.mode === "hls_live") {
       // Unsealed replay also uses the main stream; live view may be set to sub.
-      const url = hlsFromGrant(lr, "main");
+      const url = hlsFromGrant(lr);
       if (url) {
         const behind = Math.max(0, Number(lr.seconds_behind_live) || Math.round((Date.now() - t) / 1000));
         const { ctx } = bindReplayMedia(video, gen);
@@ -3265,7 +3393,8 @@ function clearAccountState() {
     event: null, events: [], recent: [], eventPop: null, eventTrack: null, eventExtra: {}, tripwires: null,
     replayCam: "", replayAt: 0, replayEventId: null, replaySegs: [], replayTails: [], replayAllEvents: [], replayEvents: [],
     replayPlaying: false, replayLive: false, grants: {}, pack: {}, alerts: [], logs: [], unread: 0,
-    _grantWait: {}, _snapBlobs: {}, exportJob: null, _segCache: null, _replayEvAt: 0, _packAt: 0, _recentAt: 0, _unreadAt: 0, _liveSeen: new Set(), tlStart: 0, tlEnd: 0 });
+    _grantWait: {}, _snapBlobs: {}, exportJob: null, _segCache: null, _hasRecordingTail: false, _replayDatedEvents: [], _replayEventKey: "",
+    _replayEvAt: 0, _packAt: 0, _recentAt: 0, _unreadAt: 0, _liveSeen: new Set(), tlStart: 0, tlEnd: 0 });
   S._replayDataGen = (S._replayDataGen || 0) + 1;
   zoomMap.clear();
 }
@@ -3276,11 +3405,13 @@ function syncModal(modal = S.modal) {
 }
 function renderCurrent(gen, route) { return S._renderGen === gen && S.route === route; }
 async function render() {
+  closeEventVideo(false);
   const gen = S._renderGen = (S._renderGen || 0) + 1;
   const current = () => S._renderGen === gen;
   const parsed = parseHash();
   const prevRoute = S.route;
   S.route = parsed.parts[0] || "home";
+  if (prevRoute !== S.route) closeEventPop();
   const enteringHome = S.route === "home" || S.route === "live";
   const stayHome = enteringHome && (prevRoute === "home" || prevRoute === "live") && mosaicAlive();
   if (!enteringHome) {
@@ -3612,6 +3743,8 @@ root.addEventListener("click", async (e) => {
     }
     if (act === "open-unread") { await showEventPop(el.dataset.id); return; }
     if (act === "close-pop") { closeEventPop(); return; }
+    if (act === "event-video") { await showEventVideo(el.dataset.id); return; }
+    if (act === "close-event-video") { closeEventVideo(); return; }
     if (act === "reset-layout") {
       S.mosaicLayout = null;
       localStorage.removeItem(LAYOUT_KEY);
@@ -3685,15 +3818,10 @@ root.addEventListener("click", async (e) => {
       return;
     }
     if (act === "go-live") {
-      S.replayPlaying = true;
       S.replayEventId = null;
-      S.replayAt = Date.now();
-      if (S.replayAt < S.tlStart || S.replayAt > S.tlEnd) panTlTo(S.replayAt, "end");
-      setReplayLiveUi(true);
-      await loadReplayData();
-      refreshTimelineDom();
-      await playReplaySource();
-      tickReplay();
+      const now = Date.now();
+      if (now < S.tlStart || now > S.tlEnd) panTlTo(now, "end");
+      await seekReplay(now, { live: true });
       return;
     }
     if (act === "rp-toggle") {
@@ -3705,7 +3833,8 @@ root.addEventListener("click", async (e) => {
       if (S.replayPlaying) {
         if (video?.ended && replayMedia?.seg && replayMedia.valid()) {
           await advanceReplaySegment(replayMedia);
-        } else if (video) playMedia(video, !players.get("replay-aac"));
+        } else if (players.has("replay") && video) playMedia(video, !players.get("replay-aac"));
+        else await playReplaySource();
         if (aac && players.get("replay-aac")) playMedia(aac, true);
         tickReplay();
       } else {
@@ -3732,24 +3861,12 @@ root.addEventListener("click", async (e) => {
     }
     if (act === "tl-span") {
       setTlSpan(Number(el.dataset.ms), S.replayAt || Date.now());
+      refreshTimelineDom();
       await loadReplayData();
       refreshTimelineDom();
       return;
     }
     if (act === "tl-seek") { return; }
-    if (act === "tile-src") {
-      e.preventDefault();
-      e.stopPropagation();
-      const id = el.dataset.id;
-      const tile = el.closest(".mtile");
-      const next = livePref(id).source === "main" ? "sub" : "main";
-      setLivePref(id, { source: next, userSource: true });
-      el.textContent = next === "main" ? "主码流" : "子码流";
-      stopTilePlayers(id);
-      const ok = await applyTileLive(id, tile);
-      if (ok) toast(next === "main" ? "正在播放主码流" : "正在播放子码流", "ok");
-      return;
-    }
     if (act === "tile-mute") {
       e.preventDefault();
       e.stopPropagation();
@@ -3826,14 +3943,6 @@ root.addEventListener("click", async (e) => {
 });
 
 root.addEventListener("pointerdown", (e) => {
-  const evDot = e.target.closest(".tl-ev");
-  if (!evDot) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  jumpTlEvent(evDot);
-}, true);
-
-root.addEventListener("pointerdown", (e) => {
   const el = e.target.closest("[data-act=ptz]");
   if (el) {
     e.preventDefault();
@@ -3884,7 +3993,7 @@ root.addEventListener("pointerdown", (e) => {
     window.addEventListener("pointerup", up);
     return;
   }
-  if (e.target.closest(".tile-tools, .vol-ctl, [data-act=vol], [data-act=tile-src], [data-act=tile-mute], [data-act=reset-layout], [data-act=toggle-rail], [data-act=toggle-lock], .ev-tools, .evpop-h, .evpop-f")) return;
+  if (e.target.closest(".tile-tools, .vol-ctl, [data-act=vol], [data-act=tile-mute], [data-act=reset-layout], [data-act=toggle-rail], [data-act=toggle-lock], .ev-tools, .evpop-h, .evpop-f")) return;
   const pw = e.target.closest(".player-wrap");
   if (pw) {
     const stage = $("#rp-stage", pw) || pw;
@@ -4073,6 +4182,7 @@ root.addEventListener("dblclick", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" && e.key !== "Esc") return;
+  if ($("#event-video-dialog[open]")) return;
   const fsTile = pageFsTile();
   if (fsTile) {
     e.preventDefault();

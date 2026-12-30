@@ -20,9 +20,9 @@ export const CATALOG = [
     group: "core",
     defaultOn: true,
     apis: 33,
-    blurb: "工作台多路直播、主/子码流、静音、云台、对讲与补光。",
+    blurb: "工作台多路主码流直播、静音、云台、对讲与补光。",
     features: [
-      { id: "hls", name: "HLS 直播（主/子码流）", defaultOn: true, cover: "ready" },
+      { id: "hls", name: "HLS 主码流直播", defaultOn: true, cover: "ready" },
       { id: "mute", name: "静音记忆", defaultOn: true, cover: "ready" },
       { id: "birdseye", name: "鸟瞰拼接", defaultOn: false, cover: "api" },
       { id: "ptz", name: "云台与预置位", defaultOn: true, cover: "partial" },
@@ -45,7 +45,7 @@ export const CATALOG = [
       { id: "tracks", name: "运动轨迹", defaultOn: true, cover: "ready" },
       { id: "feedback", name: "正误反馈", defaultOn: true, cover: "ready" },
       { id: "export", name: "快照导出", defaultOn: true, cover: "partial" },
-      { id: "clips", name: "事件短片", defaultOn: false, cover: "api" },
+      { id: "event-video", name: "事件视频", defaultOn: true, cover: "ready" },
     ],
   },
   {
