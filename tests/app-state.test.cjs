@@ -56,6 +56,20 @@ test('modal replacement and real close handler do not accumulate overlays',async
  const h=harness(); h.ctx.syncModal({kind:'one'});h.ctx.syncModal({kind:'two'});assert.equal(h.overlays.length,1);
  await h.click('close-modal');assert.equal(h.overlays.length,0);assert.equal(h.S.modal,null);
 });
+test('camera buttons keep live playback live and preserve the archive timestamp outside live mode',async()=>{
+ const h=harness(); const renders=[]; const rail=[];
+ h.ctx.render=async()=>renders.push([h.S.replayCam,h.S.replayLive,h.S.replayPlaying,h.S.replayAt]);
+ h.ctx.refreshReplayRail=()=>rail.push(h.S.replayEvAll);
+ const now=Date.now(); Object.assign(h.S,{replayCam:'a',replayAt:now-1000,tlStart:now-86400000,tlEnd:now+1000,replayLive:true,replayPlaying:false,replayEvAll:true,replayEventId:'e'});
+ await h.click('rp-cam',{id:'b'});
+ assert.deepEqual(renders[0].slice(0,3),['b',true,true]);
+ assert.ok(renders[0][3]>=now); assert.equal(h.S.replayEventId,null);
+ await h.click('rp-ev-cam',{id:''}); await h.click('rp-ev-cam',{id:'b'});
+ assert.deepEqual(rail,[true,false]); assert.equal(renders.length,1);
+ await h.click('rp-ev-cam',{id:'a'}); assert.deepEqual(renders[1].slice(0,3),['a',true,true]);
+ Object.assign(h.S,{replayLive:false,replayAt:123000,replayPlaying:false});
+ await h.click('rp-cam',{id:'b'}); assert.deepEqual(renders[2],['b',false,false,123000]);
+});
 test('camera edit preserves source type and disabled state while creation supplies defaults',async()=>{
  const h=harness();await h.submit('save-cam',{name:'new',rtsp_main:'rtsp://same',rtsp_sub:''},{id:'off-onvif'});
  const [,path,payload]=h.calls[0];assert.equal(path,'/api/cameras/off-onvif');assert.equal('source_type' in payload,false);assert.equal('enabled' in payload,false);

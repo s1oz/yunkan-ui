@@ -37,6 +37,7 @@ const I = {
   grid: `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="4" height="4" rx=".8"/><rect x="9" y="3" width="4" height="4" rx=".8"/><rect x="3" y="9" width="4" height="4" rx=".8"/><rect x="9" y="9" width="4" height="4" rx=".8"/></svg>`,
   home: `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7.5 8 3l5 4.5V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>`,
   x: `<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 3 8 8M11 3 3 11"/></svg>`,
+  play: `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 2.7a.8.8 0 0 0-1.2.7v9.2a.8.8 0 0 0 1.2.7l7.5-4.6a.8.8 0 0 0 0-1.4z"/></svg>`,
   disk: `<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="6.5" cy="4" rx="4.2" ry="1.6"/><path d="M2.3 4v5.2c0 .9 1.9 1.6 4.2 1.6s4.2-.7 4.2-1.6V4"/><path d="M2.3 6.6c0 .9 1.9 1.6 4.2 1.6s4.2-.7 4.2-1.6"/></svg>`,
   alert: `<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 3.2 2.6 13h10.8L8 3.2z"/><path d="M8 7v3.2M8 12.2v.2"/></svg>`,
   ext: `<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 3h5v5M13 3 7 9"/><path d="M11 8.5V12H3V4h3.5"/></svg>`,
@@ -887,14 +888,25 @@ function streamHls(grant, streamObj) {
   return token ? `${path}?token=${encodeURIComponent(token)}` : path;
 }
 
+function mainStreamHls(grant, stream, explicit) {
+  if (!stream || (stream.app && stream.app !== "live")) return "";
+  const url = streamHls(grant, stream);
+  if (!url) return "";
+  try {
+    const parsed = new URL(url, location.origin);
+    const path = decodeURIComponent(parsed.pathname).toLowerCase().split("/");
+    if (!/^https?:$/.test(parsed.protocol) || path.includes("detect")) return "";
+    // Flat legacy grants must identify the main application, not just an arbitrary URL.
+    return explicit || stream.app === "live" || path.includes("live") ? url : "";
+  } catch { return ""; }
+}
+
 function hlsFromGrant(grant) {
-  if (!grant) return "";
-  return streamHls(grant, grant.live || grant) || grant.hls_url || grant.url || "";
+  return mainStreamHls(grant, grant?.live || grant, !!grant?.live);
 }
 
 function aacHlsFromGrant(grant) {
-  const v = grant && grant.aac_variant;
-  return v ? streamHls(grant, v) : "";
+  return mainStreamHls(grant, grant?.aac_variant, true);
 }
 
 function grantFresh(g) {
@@ -1751,8 +1763,9 @@ function eventCard(ev, opts = {}) {
   const l1 = dir ? `${cam} (${dir})` : cam;
   const l2 = [kind, score].filter(Boolean).join(" ");
   const l3 = [ago, when].filter((v) => v && v !== "—").join("  ");
+  const play = opts.compactVideo ? eventVideoButton(ev, "icon") : "";
   return `
-    <div class="ev ${ev.unread ? "unread" : ""} ${extra}" data-act="${esc(act)}" data-id="${esc(ev.id)}" ${attrs}>
+    <div class="ev ${ev.unread ? "unread" : ""} ${extra}${play ? " ev-compact-video" : ""}" data-act="${esc(act)}" data-id="${esc(ev.id)}" ${attrs}>
       ${snap ? `<img data-src="${esc(eventSnapUrl(ev, { annotate: true, w: 320 }))}" alt="" />` : `<div class="ev-ph"></div>`}
       <div class="ev-meta">
         <b class="ev-l1" title="${esc(l1)}"><span class="ev-name">${esc(l1)}</span>${ev.unread ? `<span class="pill accent ev-unread">未读</span>` : ""}</b>
@@ -1763,12 +1776,15 @@ function eventCard(ev, opts = {}) {
           ${eventVideoButton(ev)}
         </div>` : ""}
       </div>
+      ${play}
     </div>`;
 }
 
-function eventVideoButton(ev) {
-  return ev?.id != null && feat("events", "event-video")
-    ? `<button class="chip" type="button" data-act="event-video" data-id="${esc(ev.id)}">事件视频</button>` : "";
+function eventVideoButton(ev, style = "chip") {
+  if (ev?.id == null || !feat("events", "event-video")) return "";
+  const attrs = `type="button" data-act="event-video" data-id="${esc(ev.id)}"`;
+  if (style === "icon") return `<button class="btn icon ev-play" ${attrs} aria-label="播放事件视频" title="播放事件视频">${I.play}</button>`;
+  return `<button class="${style === "primary" ? "btn sm primary" : "chip"}" ${attrs}>事件视频</button>`;
 }
 
 function homeMosaicHtml(recent) {
@@ -1805,7 +1821,7 @@ function homeMosaicHtml(recent) {
           <button class="btn sm ghost" data-act="reset-layout">重置布局</button>
           <button class="btn icon ghost" data-act="toggle-rail" title="折叠事件栏">${I.panel}</button>
         </div>
-        <div class="rail-list">${list.map((ev) => eventCard(ev, { actions: true })).join("") || `<div class="empty">暂无事件</div>`}</div>
+        <div class="rail-list">${list.map((ev) => eventCard(ev, { compactVideo: true })).join("") || `<div class="empty">暂无事件</div>`}</div>
       </aside>
     </div>`;
 }
@@ -1813,7 +1829,7 @@ function homeMosaicHtml(recent) {
 function refreshHomeRail() {
   const list = [...(S.recent || [])].sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
   const rail = $("#home-keep .rail-list");
-  if (rail) rail.innerHTML = list.map((ev) => eventCard(ev, { actions: true })).join("") || `<div class="empty">暂无事件</div>`;
+  if (rail) rail.innerHTML = list.map((ev) => eventCard(ev, { compactVideo: true })).join("") || `<div class="empty">暂无事件</div>`;
   const pill = $("#home-keep .rail-h .pill");
   if (pill) pill.textContent = String(list.length);
 }
@@ -1835,7 +1851,7 @@ function eventStageHtml(ev) {
       <span class="tiny" style="color:#fff">${esc([ev.camera_name || "", eventDir(ev) ? `(${eventDir(ev)})` : "", eventKind(ev), eventScore(ev), eventAgo(ev), fmtTime(ev.event_time)].filter(Boolean).join("  "))}</span>
       <button class="chip ${S.showBoxes ? "on" : ""}" data-act="toggle-boxes">检测框</button>
       <button class="chip ${S.showTrack ? "on" : ""}" data-act="toggle-track">运动轨迹</button>
-      ${eventVideoButton(ev)}
+      ${eventVideoButton(ev, "primary")}
       ${isOn(S.addons, "replay") ? `<button class="btn sm primary" data-act="jump-replay" data-cam="${esc(ev.camera_id || "")}" data-ts="${esc(ev.event_time || "")}" data-eid="${esc(ev.id)}">跳转回放</button>` : ""}
       <span class="tiny" style="color:#fff">滚轮缩放 · 拖动平移</span>
     </div>`;
@@ -2947,6 +2963,11 @@ function unmuteReplay(video) {
   video.muted = false;
 }
 
+function markReplayMainUnavailable() {
+  const stream = $("[data-rp-stream]");
+  if (stream) stream.textContent = "主码流不可用";
+}
+
 async function playReplayLive(video, poster, cam, valid) {
   const grant = await ensureGrant(cam);
   if (!valid()) return true;
@@ -2956,9 +2977,10 @@ async function playReplayLive(video, poster, cam, valid) {
   if (!url) return false;
   video.volume = mediaVolume();
   const attached = attachHls(video, url, "replay", !!aacUrl, {
+    source: "main",
     shouldPlay: () => S.replayPlaying,
     onPlay: () => { if (!valid()) return; video.hidden = false; if (poster) poster.hidden = true; },
-    onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); replayStopped(); toast("主码流不可用", "bad"); },
+    onFail: () => { if (!valid()) return; stopReplayAac(); video.hidden = true; showPoster(poster, cam); markReplayMainUnavailable(); replayStopped(); toast("主码流不可用", "bad"); },
   });
   if (!attached) return false;
   if (aacUrl) {
@@ -3206,6 +3228,7 @@ async function playReplaySource(retry = true) {
     stopReplayAac();
     showPoster(poster, cam);
     video.hidden = true;
+    markReplayMainUnavailable();
     if (S.replayPlaying) { replayStopped(); toast("主码流不可用", "bad"); }
     if (S._liveSnap) clearInterval(S._liveSnap);
     S._liveSnap = setInterval(() => showPoster(poster, cam), 700);
@@ -3595,6 +3618,22 @@ async function renderReplay() {
   const st = zoomMap.get("replay");
   if (stage && st) viewZoom(stage, st);
 }
+
+async function switchReplayCamera(id) {
+  if (!id) return;
+  const changed = id !== S.replayCam;
+  S.replayEvAll = false;
+  if (!changed) { refreshReplayRail(); return; }
+  S.replayCam = id;
+  S.replayEventId = null;
+  if (S.replayLive) {
+    S.replayAt = Date.now();
+    S.replayPlaying = true;
+    if (S.replayAt < S.tlStart || S.replayAt > S.tlEnd) panTlTo(S.replayAt, "end");
+  }
+  zoomMap.delete("replay");
+  await render();
+}
 async function renderIds() {
   const renderGen = S._renderGen, renderRoute = S.route;
   const current = () => renderCurrent(renderGen, renderRoute);
@@ -3786,35 +3825,17 @@ root.addEventListener("click", async (e) => {
       return;
     }
     if (act === "rp-cam") {
-      S.replayCam = el.dataset.id;
-      S.replayEvAll = false;
-      S.replayEventId = null;
-      S.replayLive = false;
-      zoomMap.delete("replay");
-      await render();
+      await switchReplayCamera(el.dataset.id);
       return;
     }
     if (act === "rp-ev-cam") {
       const id = el.dataset.id || "";
       if (!id) {
         S.replayEvAll = true;
-        const rail = $(".jump-rail");
-        if (rail) { rail.innerHTML = replayRailHtml(); await hydrate(rail); }
-        else await render();
+        refreshReplayRail();
         return;
       }
-      S.replayEvAll = false;
-      if (S.replayCam === id) {
-        const rail = $(".jump-rail");
-        if (rail) { rail.innerHTML = replayRailHtml(); await hydrate(rail); }
-        else await render();
-        return;
-      }
-      S.replayCam = id;
-      S.replayEventId = null;
-      S.replayLive = false;
-      zoomMap.delete("replay");
-      await render();
+      await switchReplayCamera(id);
       return;
     }
     if (act === "go-live") {
@@ -4152,7 +4173,6 @@ root.addEventListener("change", async (e) => {
   if (!el) return;
   if (el.dataset.act === "vol") { setLiveVolume(Number(el.value) / 100); return; }
   if (el.dataset.act === "ev-cam") { S.evCam = el.value; await render(); }
-  if (el.dataset.act === "rp-cam") { S.replayCam = el.value || el.dataset.id; S.replayEvAll = false; S.replayLive = false; S.replayEventId = null; await render(); }
   if (el.dataset.act === "rp-date") {
     const day = el.value;
     S.tlStart = new Date(`${day}T00:00:00`).getTime();

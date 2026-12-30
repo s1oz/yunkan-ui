@@ -34,6 +34,7 @@ function harness() {
   const timers = new Map();
   class Clock extends Date { static now() { return now; } }
   const context = vm.createContext({ S, players, Date: Clock, Number, Math, String, encodeURIComponent,
+    URL, location: {origin: 'http://example.test'},
     $: (sel) => ({ '#rp-video': video, '#rp-poster': poster, '[data-act=rp-toggle]': toggle })[sel] || null,
     $$: () => [], mediaVolume: () => 0.5,
     stopPlayer: (key) => {
@@ -309,6 +310,21 @@ test('unsealed replay seeks requested timestamp using main stream even when live
   assert.equal(requests[0].url, '/api/cameras/cam-a/live-replay');
   assert.equal(requests[0].query.ts, 500000);
   assert.equal(h.video.src, 'pending-main.m3u8');
+});
+
+test('main and AAC playback reject detection URLs and ambiguous legacy grants', () => {
+  const h = harness();
+  vm.runInContext(between('function streamHls(', 'function grantFresh('), h.context);
+  const grant = {token:'t', live:{app:'live',stream:'cam'}, detect:{app:'detect',stream:'cam'}, aac_variant:{app:'live',stream:'cam-aac',token:'a'}};
+  assert.equal(h.context.hlsFromGrant(grant),'/live/cam/hls.m3u8?token=t');
+  assert.equal(h.context.aacHlsFromGrant(grant),'/live/cam-aac/hls.m3u8?token=a');
+  assert.equal(h.context.hlsFromGrant({app:'live',stream:'legacy'}),'/live/legacy/hls.m3u8');
+  assert.equal(h.context.hlsFromGrant({url:'/live/legacy/hls.m3u8'}),'/live/legacy/hls.m3u8');
+  assert.equal(h.context.hlsFromGrant({detect:grant.detect,url:'/detect/cam/hls.m3u8'}),'');
+  assert.equal(h.context.hlsFromGrant({live:{},url:'/live/ambiguous/hls.m3u8'}),'');
+  assert.equal(h.context.hlsFromGrant({live:{app:'live',hls_url:'/detect/cam/hls.m3u8'}}),'');
+  assert.equal(h.context.hlsFromGrant({url:'/unknown/hls.m3u8'}),'');
+  assert.equal(h.context.aacHlsFromGrant({aac_variant:{app:'detect',stream:'cam'}}),'');
 });
 
 test('1.0.3 merges date-scoped event details with selected-camera timeline and deduplicates tails', async () => {
