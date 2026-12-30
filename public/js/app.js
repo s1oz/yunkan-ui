@@ -578,7 +578,7 @@ function paintLiveEvent(ev) {
     const list = $(".ev-stage .rail-list");
     if (list) {
       list.querySelector(":scope > .empty")?.remove();
-      list.insertAdjacentHTML("afterbegin", eventCard(ev, { act: "select-ev" }));
+      list.insertAdjacentHTML("afterbegin", eventCard(ev, { act: "select-ev", compactVideo: true }));
       const card = list.firstElementChild;
       if (card) hydrate(card);
     }
@@ -1896,7 +1896,7 @@ function eventsPage() {
           `<button class="chip ${S.evType === t ? "on" : ""}" data-act="ev-type" data-v="${t}">${l}</button>`).join("")}</div>
         <div class="rail-list">${S.events.map((e) => {
           const sel = S.event && String(S.event.id) === String(e.id) ? "sel" : "";
-          return eventCard(e, { act: "select-ev", extra: sel });
+          return eventCard(e, { act: "select-ev", extra: sel, compactVideo: true });
         }).join("") || `<div class="empty">暂无事件</div>`}</div>
       </aside>
     </div>`, true);
