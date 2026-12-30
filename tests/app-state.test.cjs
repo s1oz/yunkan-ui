@@ -44,6 +44,18 @@ test('current-account live events are added once and painted', async () => {
  await accept(event);await accept(event);assert.deepEqual(state.recent,[event]);assert.deepEqual(painted,[event]);
 });
 
+test('live-event deduplication retains a bounded recent-ID window', async () => {
+ const state={_accountGen:4,_liveSeen:new Set(),recent:[]};const painted=[];
+ const accept=createEventIngress({state,normalize:(value)=>value,known:(id)=>state._liveSeen.has(String(id))||state.recent.some((item)=>item.id===id),enrich:async(value)=>value,paint:(value)=>painted.push(value)});
+ for(let id=0;id<1002;id++) await accept({id:`event-${id}`});
+ assert.equal(state._liveSeen.size,1000);
+ assert.equal(state._liveSeen.has('event-0'),false);
+ assert.equal(state._liveSeen.has('event-1'),false);
+ assert.equal(state._liveSeen.has('event-2'),true);
+ await accept({id:'event-1001'});
+ assert.equal(painted.length,1002,'a retained ID is still suppressed as a duplicate');
+});
+
 test('account cleanup clears owned caches and selections, and login initialization uses it',async()=>{
  const h=harness(); Object.assign(h.S,{event:{id:'a'},eventPop:{id:'a'},eventTrack:{},replayCam:'private',replayAllEvents:[1],grants:{a:1},modal:{kind:'enroll'},recent:[1],_grantWait:{a:Promise.resolve()}});
  h.ctx.syncModal();h.ctx.clearAccountState();
