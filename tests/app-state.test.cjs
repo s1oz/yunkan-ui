@@ -59,10 +59,12 @@ test('modal replacement and real close handler do not accumulate overlays',async
 test('camera buttons keep live playback live and preserve the archive timestamp outside live mode',async()=>{
  const h=harness(); const renders=[]; const rail=[];
  h.ctx.render=async()=>renders.push([h.S.replayCam,h.S.replayLive,h.S.replayPlaying,h.S.replayAt]);
- h.ctx.refreshReplayRail=()=>rail.push(h.S.replayEvAll);
+  h.ctx.refreshReplayRail=()=>rail.push(h.S.replayEvAll);
+ h.ctx.loadReplayRail=async()=>{};
  const now=Date.now(); Object.assign(h.S,{replayCam:'a',replayAt:now-1000,tlStart:now-86400000,tlEnd:now+1000,replayLive:true,replayPlaying:false,replayEvAll:true,replayEventId:'e'});
  await h.click('rp-cam',{id:'b'});
  assert.deepEqual(renders[0].slice(0,3),['b',true,true]);
+ assert.equal(h.S.replayEvAll,true);
  assert.ok(renders[0][3]>=now); assert.equal(h.S.replayEventId,null);
  await h.click('rp-ev-cam',{id:''}); await h.click('rp-ev-cam',{id:'b'});
  assert.deepEqual(rail,[true,false]); assert.equal(renders.length,1);
@@ -88,8 +90,22 @@ test('stale async page loaders never overwrite a newer route',async()=>{
  }
 });
 test('overview and users load only tab-specific requests and reuse shell metrics',async()=>{
- const h=harness();const urls=[];h.ctx.api.get=async(url)=>{urls.push(url);return {};};await h.ctx.renderSystem();assert.deepEqual(urls,['/api/system/services']);
+ const h=harness();const urls=[];h.ctx.api.get=async(url)=>{urls.push(url);return {};};await h.ctx.renderSystem();assert.deepEqual(urls,['/api/system/services','/api/system/version','/api/recordings/health','/api/detection/status']);
  urls.length=0;h.S.sysTab='users';await h.ctx.renderSystem();assert.deepEqual(urls,['/api/users']);
+ urls.length=0;h.S.sysTab='storage';h.ctx.api.get=async(url)=>{urls.push(url);if(url.endsWith('/storage'))throw Object.assign(Error('forbidden'),{status:403});return {cameras:[{status:'healthy'}]};};
+ await h.ctx.renderSystem();assert.deepEqual(urls,['/api/system/storage','/api/recordings/health']);assert.equal(h.S.pack.errors.storage,403);assert.equal(h.S.pack.recordings.cameras[0].status,'healthy');
+});
+test('replay sidebar pages independently of the time axis and discard previous account results',async()=>{
+ const h=harness();const requests=[];let late;h.ctx.REPLAY_RAIL_LIMIT=2;h.ctx.toMs=Number;h.ctx.refreshReplayRail=()=>{};
+ vm.runInContext(between('function replayRailKey()', 'function replayRailHtml()'),h.ctx);
+ Object.assign(h.S,{route:'replay',replayCam:'a',replayEvAll:false,tlStart:10000,tlEnd:20000});
+ h.ctx.api.get=async(url,query)=>{requests.push([url,query.camera,query.offset]);return query.offset?{total:3,events:[{id:1,event_time:10,camera_id:'a'}]}:{total:3,events:[{id:3,event_time:30,camera_id:'a'},{id:2,event_time:20,camera_id:'a'}]};};
+ await h.ctx.loadReplayRail(); await h.ctx.loadReplayRail({more:true});
+ assert.deepEqual(Array.from(h.ctx.replayRailEvents(),e=>e.id),[3,2,1]);
+ assert.deepEqual(requests,[['/api/events','a',0],['/api/events','a',2]]);
+ h.S.tlStart=99999;h.S.replayLive=true;await h.ctx.loadReplayRail();assert.equal(h.ctx.replayRailEvents().length,3);
+ h.S.replayEvAll=true;h.ctx.api.get=()=>new Promise(r=>late=r);const pending=h.ctx.loadReplayRail();h.ctx.clearAccountState();late({events:[{id:'private',event_time:30}]});await pending;
+ assert.deepEqual(Object.keys(h.S._replayRailPages),[]);
 });
 test('people and pet submit real multipart with image and species contract',async()=>{
  const h=harness();const photo={name:'photo.jpg'};await h.submit('do-enroll',{name:'A',image:photo,species:'cat'});

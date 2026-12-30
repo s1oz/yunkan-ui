@@ -5,7 +5,7 @@ import {
 } from "./api.js";
 import { installMock } from "./mock.js";
 import {
-  SLOGAN, PRODUCT, CATALOG, PRESETS, GROUPS, COVER_LABEL,
+  SLOGAN, PRODUCT, CATALOG, PRESETS, GROUPS, COVER_LABEL, OFFICIAL_AREAS, SWITCHABLE_FEATURES,
   loadAddons, saveAddons, applyPreset, isOn, enabledNav,
   moduleById, countEnabled, FIRST_KEY,
 } from "./modules.js";
@@ -57,6 +57,7 @@ const LIVE_KEY = "yunkan.livePrefs";
 const ORIG_KEY = "yunkan.origUi";
 const RAIL_KEY = "yunkan.railOn";
 const LOCK_KEY = "yunkan.layoutLock";
+const REPLAY_RAIL_LIMIT = 60;
 
 const S = {
   route: "home",
@@ -181,11 +182,21 @@ function goSystemTab(tab) {
 function feat(mod, id) { return isOn(S.addons, mod, id); }
 function persistAddons() { saveAddons(S.addons); }
 
-function origSettingsUrl() {
+function origSettingsUrl(area = "settings") {
+  const path = OFFICIAL_AREAS[area]?.[1] || OFFICIAL_AREAS.settings[1];
   const saved = localStorage.getItem(ORIG_KEY);
-  if (saved) return saved;
+  if (saved) {
+    try {
+      const configured = new URL(saved, location.href);
+      if (["http:", "https:"].includes(configured.protocol)) {
+        if (area === "settings") return configured.href;
+        const prefix = configured.pathname.replace(/\/settings(?:\/.*)?$/, "").replace(/\/$/, "");
+        return new URL(prefix + path, configured.origin).href;
+      }
+    } catch {}
+  }
   // Official YunKan web admin defaults to :23406 on the same host (not a fixed IP).
-  return `${location.protocol}//${location.hostname}:23406/settings`;
+  return `${location.protocol}//${location.hostname}:23406${path}`;
 }
 
 function themeIsDay() {
@@ -580,12 +591,19 @@ function paintLiveEvent(ev) {
       }
     }
   }
+  for (const [key, page] of Object.entries(S._replayRailPages || {})) {
+    if ((!key || String(ev.camera_id) === key) && page.rows && !page.rows.some((row) => String(row.id) === String(ev.id))) {
+      page.rows = [ev, ...page.rows];
+      if (page.total != null) page.total++;
+    }
+  }
   if (route === "replay") {
     const when = toMs(ev.event_time);
     if (!S._hasRecordingTail || (when >= S.tlStart && when <= S.tlEnd)) {
       S.replayAllEvents = [ev, ...(S.replayAllEvents || []).filter((e) => String(e.id) !== String(ev.id))];
       if ($("#tl")) refreshTimelineDom();
     }
+    refreshReplayRail();
   }
   syncUnreadUi();
   const when = toMs(ev.event_time);
@@ -1117,6 +1135,7 @@ function markEventReadLocal(id) {
   S.events.forEach(touch);
   S.replayAllEvents.forEach(touch);
   S._replayDatedEvents?.forEach(touch);
+  for (const page of Object.values(S._replayRailPages || {})) page.rows?.forEach(touch);
   if (S.event) touch(S.event);
   if (S.eventPop) touch(S.eventPop);
   if (changed && S.unread > 0) S.unread -= 1;
@@ -1137,6 +1156,7 @@ async function markEventRead(id) {
 async function markAllEventsRead() {
   await api.post("/api/events/read-all", {});
   for (const e of [...S.recent, ...S.events, ...(S.replayAllEvents || [])]) if (e) e.unread = false;
+  for (const page of Object.values(S._replayRailPages || {})) page.rows?.forEach((ev) => { ev.unread = false; });
   if (S.event) S.event.unread = false;
   if (S.eventPop) S.eventPop.unread = false;
   S.unread = 0;
@@ -1750,7 +1770,8 @@ function eventDir(ev) {
 }
 
 function eventCard(ev, opts = {}) {
-  const cam = ev.camera_name || ev.camera_id || "";
+  const camera = S.cameras.find((c) => camId(c) === String(ev.camera_id));
+  const cam = ev.camera_name && ev.camera_name !== String(ev.camera_id) ? ev.camera_name : camera ? camName(camera) : (ev.camera_id || "");
   const snap = eventSnap(ev);
   const score = eventScore(ev);
   const dir = eventDir(ev);
@@ -1771,10 +1792,6 @@ function eventCard(ev, opts = {}) {
         <b class="ev-l1" title="${esc(l1)}"><span class="ev-name">${esc(l1)}</span>${ev.unread ? `<span class="pill accent ev-unread">未读</span>` : ""}</b>
         <i class="ev-l2">${esc(l2)}</i>
         <i class="ev-l3">${esc(l3)}</i>
-        ${opts.actions && ev.id != null ? `<div class="ev-actions">
-          <button class="chip" type="button" data-act="open-ev" data-id="${esc(ev.id)}">事件</button>
-          ${eventVideoButton(ev)}
-        </div>` : ""}
       </div>
       ${play}
     </div>`;
@@ -2319,19 +2336,51 @@ function timelineInner() {
     <div class="tl-head" id="tl-head" style="left:${tlPct(S.replayAt || now)}%"></div>`;
 }
 
+function replayRailKey() {
+  return S.replayEvAll ? "" : String(S.replayCam || "");
+}
+
+async function loadReplayRail({more = false} = {}) {
+  if (!S._replayRailPages) S._replayRailPages = Object.create(null);
+  const pages = S._replayRailPages, camera = replayRailKey();
+  const page = pages[camera] ||= {};
+  if (page.pending) return page.pending;
+  if (more && page.rows && page.offset >= page.total) return;
+  if (!more && page.rows && (page.offset > REPLAY_RAIL_LIMIT || Date.now() - page.at < 20000)) return;
+  const offset = more && page.rows ? page.offset : 0;
+  const current = () => S._replayRailPages === pages;
+  const refresh = () => { if (current() && S.route === "replay" && replayRailKey() === camera) refreshReplayRail(); };
+  page.failed = false;
+  page.pending = (async () => {
+    try {
+      const data = await api.get("/api/events", { limit: REPLAY_RAIL_LIMIT, offset, camera: camera || undefined });
+      if (!current()) return;
+      const rows = eventList(data);
+      const previous = offset ? page.rows || [] : (page.rows || []).filter((ev) => rows.length && toMs(ev.event_time) > toMs(rows[0].event_time));
+      page.rows = [...new Map([...previous, ...rows].map((ev) => [String(ev.id), ev])).values()];
+      page.offset = offset + rows.length;
+      page.total = rows.length && Number.isFinite(data?.total) ? data.total : page.offset;
+      page.at = Date.now();
+    } catch { if (current()) page.failed = true; }
+  })();
+  refresh();
+  try { await page.pending; }
+  finally { page.pending = null; refresh(); }
+}
+
 function replayRailEvents() {
-  let list = (S.replayAllEvents || S.replayEvents || []).slice()
-    .sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
-  if (!S.replayEvAll && S.replayCam) {
-    list = list.filter((e) => String(e.camera_id) === String(S.replayCam));
-  }
-  return list;
+  const camera = replayRailKey();
+  const page = S._replayRailPages?.[camera];
+  const fallback = (S.recent || []).filter((ev) => !camera || String(ev.camera_id) === camera);
+  return (page?.rows || fallback).slice().sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
 }
 
 function replayRailHtml() {
   const railEvs = replayRailEvents();
+  const page = S._replayRailPages?.[replayRailKey()];
+  const canLoad = page?.failed || (page?.rows && page.offset < page.total);
   return `
-      <div class="rail-h">事件 <span class="pill">${railEvs.length}</span></div>
+      <div class="rail-h">事件 <span class="pill">${railEvs.length}${page?.total > railEvs.length ? ` / ${page.total}` : ""}</span></div>
       <div class="toolbar cam-filter" style="padding:6px 8px;margin:0">
         <button class="chip ${S.replayEvAll ? "on" : ""}" data-act="rp-ev-cam" data-id="">全部</button>
         ${S.cameras.map((c) => {
@@ -2339,12 +2388,13 @@ function replayRailHtml() {
           return `<button class="chip ${!S.replayEvAll && S.replayCam === id ? "on" : ""}" data-act="rp-ev-cam" data-id="${esc(id)}">${esc(camName(c))}</button>`;
         }).join("")}
       </div>
-      <div class="rail-list">${railEvs.slice(0, 80).map((e) => eventCard(e, {
+      <div class="rail-list">${railEvs.map((e) => eventCard(e, {
         act: "tl-jump",
-        actions: true,
+        compactVideo: true,
         extra: String(e.id) === String(S.replayEventId) ? "sel" : "",
         attrs: `data-ms="${toMs(e.event_time)}" data-cam="${esc(e.camera_id || "")}" data-eid="${esc(e.id)}"`,
-      })).join("") || `<div class="empty">窗口内无事件</div>`}</div>`;
+      })).join("") || (!page?.pending && !canLoad ? `<div class="empty">暂无事件</div>` : "")}
+      ${page?.pending ? `<div class="rail-more muted" role="status">正在加载事件…</div>` : canLoad ? `<div class="rail-more"><button type="button" class="btn sm" data-act="rp-events-more">${page.failed ? "重试加载事件" : "加载更多事件"}</button></div>` : ""}</div>`;
 }
 
 function replayPage() {
@@ -2356,7 +2406,7 @@ function replayPage() {
     <div class="replay-shell">
     <div class="toolbar" style="padding:8px 12px;margin:0;background:var(--bg2);border-bottom:1px solid var(--line)">
       <button class="btn sm ${S.replayLive ? "primary" : ""}" data-act="go-live">${S.replayLive ? "实时中" : "实时"}</button>
-      <span class="pill" data-rp-stream>${S.replayLive || !S._hasRecordingTail ? "主码流" : "录像原始画质"}</span>
+      <span class="pill" data-rp-stream ${S.replayLive ? "" : "hidden"}>主码流</span>
       <div class="cam-pills">${S.cameras.map((c) => {
         const id = camId(c);
         return `<button class="rp-cam ${S.replayCam === id ? "on" : ""}" data-act="rp-cam" data-id="${esc(id)}">${esc(camName(c))}</button>`;
@@ -2433,13 +2483,18 @@ function refreshTimelineDom() {
 
 function refreshReplayRail() {
   const rail = $(".jump-rail");
-  const key = `${S.replayCam}|${S.replayEvAll}|${S.replayEventId}`;
-  if (!rail || (rail._rows === S.replayAllEvents && rail._key === key)) return;
+  const camera = replayRailKey();
+  const page = S._replayRailPages?.[camera];
+  const rows = page?.rows || S.recent;
+  const key = `${camera}|${S.replayEventId}|${Boolean(page?.pending)}|${Boolean(page?.failed)}|${page?.offset}|${page?.total}`;
+  if (!rail || (rail._rows === rows && rail._key === key)) return;
   const scroll = $(".rail-list", rail)?.scrollTop || 0;
-  rail._rows = S.replayAllEvents;
+  const sameCamera = rail._camera === camera;
+  rail._camera = camera;
+  rail._rows = rows;
   rail._key = key;
   rail.innerHTML = replayRailHtml();
-  $(".rail-list", rail).scrollTop = scroll;
+  if (sameCamera) $(".rail-list", rail).scrollTop = scroll;
   void hydrate(rail);
 }
 
@@ -2550,65 +2605,109 @@ function integPage(pack) {
     </div>${body}`);
 }
 
+function officialButton(area, label = OFFICIAL_AREAS[area]?.[0]) {
+  return OFFICIAL_AREAS[area] ? `<button type="button" class="btn sm" data-act="orig-settings" data-area="${esc(area)}" title="在新标签打开官方配置">${I.ext} ${esc(label)}</button>` : "";
+}
+
+function systemNotice(pack, key, empty) {
+  const status = pack.errors?.[key];
+  const text = status === 401 || status === 403 ? "当前账号无权限查看此信息" : status ? "暂时无法读取，刷新页面后可重试" : empty;
+  return `<p class="muted">${esc(text)}</p>`;
+}
+
+function systemVersionCard(pack) {
+  const ver = pack.version;
+  const latest = ver?.latest?.backend;
+  const state = ver?.upgrade_state?.status;
+  const phase = {idle: "空闲", running: "进行中", downloading: "下载中", success: "已完成", failed: "失败"}[state] || state;
+  return `<div class="sheet system-card"><h3>版本与升级</h3>
+    ${ver ? `<dl><div><dt>服务端</dt><dd>${esc(ver.current?.backend || ver.version || "—")}</dd></div>
+      <div><dt>官方 Web</dt><dd>${esc(ver.current?.web || "—")}</dd></div>
+      <div><dt>最新发布</dt><dd>${esc(latest?.latest_version || (typeof ver.latest === "string" ? ver.latest : "—"))}</dd></div>
+      <div><dt>部署</dt><dd>${esc(ver.deployment || "—")}</dd></div>
+      ${phase ? `<div><dt>升级状态</dt><dd>${esc(phase)}</dd></div>` : ""}</dl>
+      ${latest?.update_available === true ? `<span class="pill partial">有更新可用</span>` : ""}` : systemNotice(pack, "version", "暂无版本信息")}
+    <div class="toolbar">${officialButton("system", "打开官方系统页")}</div></div>`;
+}
+
+function recordingHealthCard(pack) {
+  const rows = asList(pack.recordings, ["cameras"]);
+  const captions = {healthy: "正常", unhealthy: "异常", disabled: "已停用", unknown: "未知"};
+  return `<div class="sheet system-card"><h3>录像健康</h3>
+    ${rows.length ? `<dl>${rows.map((row) => {
+      const camera = S.cameras.find((c) => camId(c) === String(row.camera_id));
+      const last = row.last_recording_at ? fmtTime(row.last_recording_at) : "暂无写入时间";
+      const tone = row.status === "healthy" ? "ready" : row.status === "unhealthy" ? "partial" : "api";
+      return `<div><dt>${esc(camera ? camName(camera) : row.camera_id || "相机")}</dt><dd><span class="pill ${tone}">${esc(captions[row.status] || row.status || "未知")}</span> <span class="tiny muted">${esc(last)}</span></dd></div>`;
+    }).join("")}</dl>` : systemNotice(pack, "recordings", "暂无录像健康数据")}
+    <div class="toolbar">${officialButton("recording")}</div></div>`;
+}
+
 function systemPage(pack) {
   const tabs = [
     ["overview", "总览"],
     feat("system", "cameras") && ["cameras", "相机"],
     feat("system", "users") && ["users", "用户"],
     feat("system", "storage") && ["storage", "存储"],
-    feat("system", "cloud115") && ["cloud115", "115"],
     feat("system", "logs") && ["logs", "日志"],
-    feat("system", "acme") && ["acme", "证书"],
-    feat("system", "upgrade") && ["upgrade", "升级"],
+    feat("system", "upgrade") && ["upgrade", "版本与升级"],
     feat("system", "license") && ["license", "许可"],
+    ["official", "官方配置"],
   ].filter(Boolean);
   if (tabs.length && !tabs.some((t) => t[0] === S.sysTab)) S.sysTab = tabs[0][0];
+  const admin = ["admin", "owner"].includes(S.me?.role);
   let body = "";
   if (S.sysTab === "overview") {
     const st = pack.status || {};
     const metrics = pack.metrics || {};
     body = `${findingHtml(S.alerts)}<div class="grid-2">
       <div class="sheet"><h3 style="margin-top:0">运行时</h3>
-        <p>推理 ${esc(st.inference || "—")} · 解码 ${esc(st.decode || "—")}<br>
+        <p>推理 ${esc(st.inference || pack.detection?.analyzer?.backend || "—")} · 解码 ${esc(st.decode || "—")}<br>
         CPU ${esc(metrics.cpu_pct ?? "—")}% · 内存 ${esc(metrics.rss_mb ?? "—")} MB</p>
-        <p class="tiny muted">${SLOGAN}</p></div>
+        ${pack.detection?.total != null ? `<p>检测运行 ${esc(pack.detection.running ?? "—")} / ${esc(pack.detection.total)} 路</p>` : ""}</div>
       <div class="sheet"><h3 style="margin-top:0">服务</h3>
-        ${(pack.services?.services || []).map((s) =>
-          `<div class="flex" style="margin:6px 0"><i class="dot ${s.running === true || s.status === "running" ? "on" : "off"}"></i>${esc(s.name)}<div class="grow"></div>
-            <button class="btn sm" data-act="restart" data-name="${esc(s.name)}">重启</button></div>`).join("")}</div>
-    </div>`;
+        ${asList(pack.services, ["services"]).map((s) =>
+          `<div class="flex" style="margin:6px 0"><i class="dot ${s.running === true || ["running", "up"].includes(s.status) ? "on" : "off"}"></i>${esc(s.name)}<div class="grow"></div>
+            ${admin ? `<button class="btn sm" data-act="restart" data-name="${esc(s.name)}">重启</button>` : ""}</div>`).join("") || systemNotice(pack, "services", "暂无服务状态")}</div>
+    </div><div class="grid-2 system-section">${systemVersionCard(pack)}${recordingHealthCard(pack)}</div>`;
   } else if (S.sysTab === "cameras") {
-    body = `<div class="toolbar"><button class="btn sm primary" data-act="add-cam">添加</button>
+    body = `<div class="toolbar">${admin ? `<button class="btn sm primary" data-act="add-cam">添加</button>
       <button class="btn sm" data-act="det-pause">全部暂停检测</button>
-      <button class="btn sm" data-act="det-resume">全部恢复</button></div>
+      <button class="btn sm" data-act="det-resume">全部恢复</button>` : ""}${officialButton("cameras", "官方相机管理")}${officialButton("detection", "检测设置")}</div>
       <div class="sheet" style="padding:0"><table class="table"><thead><tr><th>名称</th><th>厂商</th><th>分辨率</th><th>检测</th><th></th></tr></thead>
       <tbody>${S.cameras.map((c) => `<tr><td>${esc(camName(c))}</td><td>${esc(c.vendor || "")}</td>
-        <td class="mono">${c.width || "?"}×${c.height || "?"}</td>
-        <td><button class="switch ${c.detection_enabled ? "on" : ""}" data-act="toggle-det" data-id="${esc(camId(c))}"><i></i></button></td>
-        <td><button class="btn sm" data-act="edit-cam" data-id="${esc(camId(c))}">编辑</button>
-            <button class="btn sm danger" data-act="del-cam" data-id="${esc(camId(c))}">删除</button></td></tr>`).join("")}</tbody></table></div>`;
+        <td class="mono">${esc(c.stream_width ?? c.width ?? "?")}×${esc(c.stream_height ?? c.height ?? "?")}</td>
+        <td>${admin ? `<button class="switch ${c.detection_enabled ? "on" : ""}" data-act="toggle-det" data-id="${esc(camId(c))}" aria-label="切换检测"><i></i></button>` : (c.detection_enabled ? "开启" : "关闭")}</td>
+        <td>${admin ? `<button class="btn sm" data-act="edit-cam" data-id="${esc(camId(c))}">编辑</button>
+            <button class="btn sm danger" data-act="del-cam" data-id="${esc(camId(c))}">删除</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
   } else if (S.sysTab === "users") {
-    body = `<div class="toolbar"><button class="btn sm primary" data-act="add-user">新建用户</button></div>
-      <div class="sheet" style="padding:0"><table class="table"><thead><tr><th>用户</th><th>角色</th></tr></thead>
-      <tbody>${asList(pack.users).map((u) => `<tr><td>${esc(u.display_name || u.username)}</td><td>${esc(u.role)}</td></tr>`).join("")}</tbody></table></div>`;
+    body = `<div class="toolbar">${admin && !pack.errors?.users ? `<button class="btn sm primary" data-act="add-user">新建用户</button>` : ""}${officialButton("users")}${officialButton("profile")}</div>
+      ${pack.errors?.users ? `<div class="sheet">${systemNotice(pack, "users", "暂无用户")}</div>` : `<div class="sheet" style="padding:0"><table class="table"><thead><tr><th>用户</th><th>角色</th><th>状态</th></tr></thead>
+      <tbody>${asList(pack.users).map((u) => `<tr><td>${esc(u.display_name || u.username)}</td><td>${esc(u.role)}</td><td>${u.is_active === true ? "启用" : u.is_active === false ? "停用" : "—"}</td></tr>`).join("")}</tbody></table></div>`}`;
   } else if (S.sysTab === "storage") {
-    const sp = pack.space || {};
-    body = `<div class="grid-2"><div class="metric"><b>${fmtBytes(sp.used_bytes || sp.used)}</b><span>已用</span></div>
-      <div class="metric"><b>${fmtBytes(sp.free_bytes || sp.free)}</b><span>剩余</span></div></div>`;
+    const sp = pack.storage?.storage || pack.storage || pack.space || {};
+    const bytes = (n) => n === 0 ? "0 B" : fmtBytes(n);
+    const space = [["已用", sp.used_bytes ?? sp.used], ["剩余", sp.free_bytes ?? sp.free ?? sp.available], ["总计", sp.total_bytes ?? sp.total]];
+    body = `<div class="grid-2"><div class="sheet system-card"><h3>存储用量</h3>
+      ${space.some(([, value]) => value != null) ? `<dl>${space.map(([label, value]) => `<div><dt>${label}</dt><dd>${bytes(value)}</dd></div>`).join("")}</dl>` : systemNotice(pack, "storage", "暂无存储用量")}
+      <div class="toolbar">${officialButton("storage")}${officialButton("recording")}${officialButton("files")}</div></div>${recordingHealthCard(pack)}</div>`;
   } else if (S.sysTab === "logs") {
     const lines = S.logs || [];
     body = `${findingHtml(S.alerts)}
-      <div class="log-box">${esc((lines.length ? lines : ["暂无日志"]).join("\n"))}</div>
+      ${pack.errors?.logs ? `<div class="sheet">${systemNotice(pack, "logs", "暂无日志")}</div>` : `<div class="log-box">${esc((lines.length ? lines : ["暂无日志"]).join("\n"))}</div>`}
       <div class="flex" style="margin-top:10px">
-        <button class="btn sm" data-act="orig-settings" title="跳转原生系统设置">${I.gear} 系统设置</button>
+        ${officialButton("logs")}
       </div>`;
+  } else if (S.sysTab === "upgrade") {
+    body = systemVersionCard(pack);
   } else if (S.sysTab === "license") {
     const L = S.license || pack.license || {};
     body = `<div class="sheet"><p>状态 ${esc(L.status || "—")} · ${esc(L.tier || "")}<br>到期 ${esc(L.expires_at || "永久")}</p>
-      <button class="btn sm" data-act="lic-refresh">刷新</button></div>`;
+      <div class="toolbar"><button class="btn sm" data-act="lic-refresh">刷新</button>${officialButton("license")}</div></div>`;
   } else {
-    body = `<div class="sheet"><p class="muted">此分区已作为加载项接入，对接原 API。完整配置请用原生系统设置。</p>
-      <button class="btn sm" data-act="orig-settings" title="跳转原生系统设置">${I.gear} 系统设置</button></div>`;
+    body = `<div class="sheet system-card"><h3>在原生系统中配置</h3>
+      <p class="muted">以下入口在新标签页打开官方 YunKan，沿用该页面原有的登录与权限。此界面不会提交这些配置。</p>
+      <div class="toolbar">${Object.keys(OFFICIAL_AREAS).map((id) => officialButton(id)).join("")}</div></div>`;
   }
   return chrome(`
     <p class="page-kicker">系统</p>
@@ -2624,15 +2723,15 @@ function addonsPage() {
   return chrome(`
     <p class="page-kicker">加载项</p>
     <h1 class="page-title">用多少，开多少</h1>
-    <p class="page-lead">${SLOGAN}。对照原 SkyView 能力：<b>已复刻</b>走同一套 API 且本界面可用；<b>部分复刻</b>有列表/开关，细节仍以原生系统设置为准；<b>仅接口</b>后端有、这里还没做成完整交互。</p>
+    <p class="page-lead">本地开关只控制这套界面，不会修改服务端配置。标记「官方配置」的功能请通过对应入口使用。</p>
     <div class="cover-legend">
-      <span class="pill ready">已复刻</span><span class="pill partial">部分复刻</span><span class="pill api">仅接口</span>
+      ${Object.entries(COVER_LABEL).map(([key, label]) => `<span class="pill ${key}">${esc(label)}</span>`).join("")}
     </div>
     <div class="toolbar">${PRESETS.map((p) =>
       `<button class="chip" data-act="preset" data-id="${p.id}">${esc(p.name)}</button>`).join("")}
       <span class="tiny muted">已加载 ${countEnabled(S.addons)} / ${CATALOG.length}</span>
     </div>
-    <div class="mod-grid">${CATALOG.map((m) => {
+    <div class="mod-grid${S.expandMod ? " expanded" : ""}">${CATALOG.map((m) => {
       const st = S.addons[m.id];
       const on = !!st?.on;
       const open = S.expandMod === m.id;
@@ -2641,11 +2740,12 @@ function addonsPage() {
           <div class="grow"><h3>${esc(m.name)}</h3><p class="tiny muted">${esc(m.blurb)}</p></div>
           <button class="switch ${on ? "on" : ""}" data-act="toggle-mod" data-id="${m.id}"><i></i></button>
         </div>
-        <div class="flex"><span class="pill">${GROUPS[m.group].name}</span><span class="pill">${m.apis} APIs</span>
+        <div class="flex"><span class="pill">${GROUPS[m.group].name}</span><span class="pill">${m.features.length} 项能力</span>
           <button class="btn sm ghost" data-act="expand-mod" data-id="${m.id}">${open ? "收起" : "功能"}</button></div>
-        ${open ? m.features.map((f) => `<div class="feat"><span>${esc(f.name)}</span>
-          <span class="pill ${f.cover || "api"}">${COVER_LABEL[f.cover] || "仅接口"}</span>
-          <button class="switch ${st.features[f.id] ? "on" : ""}" data-act="toggle-feat" data-mod="${m.id}" data-id="${f.id}" ${on ? "" : "disabled"}><i></i></button>
+        ${open ? m.features.map((f) => `<div class="feat"><span class="grow">${esc(f.name)}</span>
+          <span class="pill ${f.cover || "api"}">${esc(COVER_LABEL[f.cover] || COVER_LABEL.api)}</span>
+          ${f.official ? officialButton(f.official, "打开") : ""}
+          ${SWITCHABLE_FEATURES[m.id]?.includes(f.id) ? `<button class="switch ${st.features[f.id] ? "on" : ""}" data-act="toggle-feat" data-mod="${m.id}" data-id="${f.id}" aria-label="${esc(f.name)}" aria-pressed="${!!st.features[f.id]}" ${on ? "" : "disabled"}><i></i></button>` : ""}
         </div>`).join("") : ""}
       </article>`;
     }).join("")}</div>`);
@@ -2783,7 +2883,8 @@ function closeEventVideo(resume = true) {
 async function showEventVideo(id) {
   if (!id) return;
   closeEventVideo();
-  const ev = [...S.recent, ...S.events, ...S.replayAllEvents].find((row) => String(row.id) === String(id));
+  const railRows = S._replayRailPages?.[replayRailKey()]?.rows || [];
+  const ev = [...S.recent, ...S.events, ...S.replayAllEvents, ...railRows].find((row) => String(row.id) === String(id));
   root.insertAdjacentHTML("beforeend", `<dialog class="event-video-dialog" id="event-video-dialog" aria-labelledby="event-video-title">
     <div class="evpop-h"><b id="event-video-title">事件视频${ev ? ` · ${esc(eventKind(ev))}` : ""}</b><div class="grow"></div>
       <button class="btn icon ghost" type="button" data-act="close-event-video" aria-label="关闭事件视频" autofocus>${I.x}</button></div>
@@ -2878,7 +2979,7 @@ function setReplayLiveUi(on) {
     btn.textContent = S.replayLive ? "实时中" : "实时";
   }
   const stream = $("[data-rp-stream]");
-  if (stream) stream.textContent = S.replayLive || !S._hasRecordingTail ? "主码流" : "录像原始画质";
+  if (stream) { stream.hidden = !S.replayLive; stream.textContent = "主码流"; }
   const wrap = $(".player-wrap");
   if (!wrap) return;
   const badge = $(".live-badge", wrap);
@@ -3418,6 +3519,7 @@ function clearAccountState() {
     replayPlaying: false, replayLive: false, grants: {}, pack: {}, alerts: [], logs: [], unread: 0,
     _grantWait: {}, _snapBlobs: {}, exportJob: null, _segCache: null, _hasRecordingTail: false, _replayDatedEvents: [], _replayEventKey: "",
     _replayEvAt: 0, _packAt: 0, _recentAt: 0, _unreadAt: 0, _liveSeen: new Set(), tlStart: 0, tlEnd: 0 });
+  S._replayRailPages = Object.create(null);
   S._replayDataGen = (S._replayDataGen || 0) + 1;
   zoomMap.clear();
 }
@@ -3455,6 +3557,7 @@ async function render() {
   }
   if (parsed.query.cam) S.evCam = parsed.query.cam;
   if (S.route === "system" && parsed.query.tab) S.sysTab = parsed.query.tab;
+  if (S.route === "system" && ["acme", "cloud115"].includes(S.sysTab)) S.sysTab = "official";
   if (!api.token && !api.demo) {
     stopLiveEvents();
     discardMosaic();
@@ -3607,6 +3710,7 @@ async function renderReplay() {
   if (!S.replayCam && S.cameras[0]) S.replayCam = camId(S.cameras[0]);
   if (!S.replayAt) S.replayAt = Date.now();
   ensureTlWindow();
+  void loadReplayRail();
   await loadReplayData();
   if (!current()) return;
   frame().innerHTML = replayPage();
@@ -3619,11 +3723,11 @@ async function renderReplay() {
   if (stage && st) viewZoom(stage, st);
 }
 
-async function switchReplayCamera(id) {
+async function switchReplayCamera(id, filter = false) {
   if (!id) return;
   const changed = id !== S.replayCam;
-  S.replayEvAll = false;
-  if (!changed) { refreshReplayRail(); return; }
+  if (filter) S.replayEvAll = false;
+  if (!changed) { refreshReplayRail(); await loadReplayRail(); return; }
   S.replayCam = id;
   S.replayEventId = null;
   if (S.replayLive) {
@@ -3669,11 +3773,16 @@ async function renderInteg() {
 async function renderSystem() {
   const gen = S._renderGen, route = S.route, tab = S.sysTab;
   const current = () => renderCurrent(gen, route) && S.sysTab === tab;
-  const pack = { status: S.pack.status, metrics: S.pack.metrics, space: S.pack.space };
-  const requests = tab === "overview" ? [["services", "/api/system/services"]] :
+  const pack = { status: S.pack.status, metrics: S.pack.metrics, space: S.pack.space, errors: {} };
+  const requests = tab === "overview" ? [["services", "/api/system/services"], ["version", "/api/system/version"], ["recordings", "/api/recordings/health"], ["detection", "/api/detection/status"]] :
     tab === "users" ? [["users", "/api/users"]] : tab === "license" ? [["license", "/api/license/status"]] :
+    tab === "upgrade" ? [["version", "/api/system/version"]] :
+    tab === "storage" ? [["storage", "/api/system/storage"], ["recordings", "/api/recordings/health"]] :
     tab === "logs" ? [["logs", "/api/logs/api"]] : [];
-  await Promise.all(requests.map(async ([key, url]) => { try { pack[key] = await api.get(url); } catch { pack[key] = null; } }));
+  await Promise.all(requests.map(async ([key, url]) => {
+    try { pack[key] = await api.get(url); }
+    catch (error) { pack[key] = null; pack.errors[key] = error.status || "network"; }
+  }));
   if (!current()) return;
   if (tab === "license") S.license = pack.license;
   if (tab === "logs") S.logs = asList(pack.logs, ["lines", "logs", "items"]).map((x) => typeof x === "string" ? x : x.line || x.message || JSON.stringify(x));
@@ -3736,7 +3845,7 @@ root.addEventListener("click", async (e) => {
       return;
     }
     if (act === "orig-settings") {
-      window.open(origSettingsUrl(), "_blank", "noopener");
+      window.open(origSettingsUrl(el.dataset.area), "_blank", "noopener");
       return;
     }
     if (act === "toggle-theme") {
@@ -3833,9 +3942,14 @@ root.addEventListener("click", async (e) => {
       if (!id) {
         S.replayEvAll = true;
         refreshReplayRail();
+        await loadReplayRail();
         return;
       }
-      await switchReplayCamera(id);
+      await switchReplayCamera(id, true);
+      return;
+    }
+    if (act === "rp-events-more") {
+      await loadReplayRail({ more: true });
       return;
     }
     if (act === "go-live") {

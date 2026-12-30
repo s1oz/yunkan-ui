@@ -289,7 +289,8 @@ export function installMock(api) {
       if (query.q) list = list.filter((e) => (e.summary || "").includes(query.q));
       if (query.date_from) list = list.filter((e) => day(e.event_time) >= query.date_from);
       if (query.date_to) list = list.filter((e) => day(e.event_time) <= query.date_to);
-      return { events: list };
+      const offset = Number(query.offset || 0), limit = Number(query.limit || 100);
+      return { events: list.slice(offset, offset + limit), total: list.length, offset, limit };
     }
     if (p === "/api/events/unread-count") return { count: DB.events.filter((e) => e.unread || e.is_read === false).length };
     if (p === "/api/events/recent") {
@@ -465,7 +466,9 @@ export function installMock(api) {
         { name: "automation", status: "up" }, { name: "faces", status: "up" },
       ]};
     }
-    if (p === "/api/system/version") return { version: "0.1.0", latest: "0.1.0" };
+    if (p === "/api/system/version") return { current: { backend: "1.0.3", web: "1.0.3" }, deployment: "demo", latest: { backend: { latest_version: "1.0.3", update_available: false } }, upgrade_state: { status: "idle" } };
+    if (p === "/api/system/storage") return { used_bytes: 186 * 1024 ** 3, free_bytes: 812 * 1024 ** 3, total_bytes: 998 * 1024 ** 3 };
+    if (p === "/api/recordings/health") return { cameras: DB.cameras.filter((c) => c.record_mode !== "off").map((c) => ({ camera_id: c.id, status: "healthy", last_recording_at: ago(5) })) };
     if (p === "/api/admin/overview") return { cameras: DB.cameras.length, events_today: 8, people: 3, pets: 2 };
     if (p === "/api/cloud115/account") return { logged_in: false };
     if (p === "/api/system/acme/status") return { active: false, days_left: null };

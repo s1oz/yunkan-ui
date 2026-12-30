@@ -12,6 +12,27 @@ export const GROUPS = {
   extra: { name: "扩展", hint: "协议与平台接入" },
 };
 
+// Stable routes in the official YunKan 1.0.3 frontend; no credentials are forwarded.
+export const OFFICIAL_AREAS = {
+  settings: ["完整系统设置", "/settings"],
+  system: ["运行环境、证书与升级", "/system"],
+  cameras: ["摄像机与协议接入", "/cameras"],
+  detection: ["检测、跟踪与推理设置", "/settings/detection"],
+  recording: ["录像计划与保留策略", "/settings/recording"],
+  storage: ["存储卷与目录", "/settings/storage"],
+  files: ["文件与录像管理", "/files"],
+  cloud: ["云盘与同步", "/settings/cloud"],
+  cloud115: ["115 云盘", "/settings/cloud/cloud115"],
+  logs: ["完整日志", "/logs"],
+  users: ["用户与权限", "/settings/users"],
+  profile: ["账号、会话与安全", "/settings/profile"],
+  notifications: ["通知渠道", "/settings/notifications"],
+  automations: ["自动化规则", "/automations"],
+  database: ["数据库管理", "/settings/database"],
+  license: ["授权管理", "/settings/license"],
+  training: ["模型训练", "/training"],
+};
+
 export const CATALOG = [
   {
     id: "live",
@@ -38,14 +59,14 @@ export const CATALOG = [
     group: "core",
     defaultOn: true,
     apis: 19,
-    blurb: "检测事件、带框快照、运动轨迹、已读、反馈与跳转回放。",
+    blurb: "实时检测事件、带框快照、运动轨迹、独立事件视频与连续回放定位。",
     features: [
       { id: "sse", name: "实时推送", defaultOn: true, cover: "ready" },
       { id: "boxes", name: "检测框 annotate", defaultOn: true, cover: "ready" },
       { id: "tracks", name: "运动轨迹", defaultOn: true, cover: "ready" },
       { id: "feedback", name: "正误反馈", defaultOn: true, cover: "ready" },
       { id: "export", name: "快照导出", defaultOn: true, cover: "partial" },
-      { id: "event-video", name: "事件视频", defaultOn: true, cover: "ready" },
+      { id: "event-video", name: "独立事件视频（工作台 / 回放 / 事件中心）", defaultOn: true, cover: "ready" },
     ],
   },
   {
@@ -55,10 +76,12 @@ export const CATALOG = [
     group: "core",
     defaultOn: true,
     apis: 24,
-    blurb: "跨天时间轴、分段对齐、页内实时、导出与延时摄影。",
+    blurb: "跨天时间轴、写入中录像、右栏历史事件分页、页内实时主码流与导出。",
     features: [
       { id: "timeline", name: "跨天时间轴", defaultOn: true, cover: "ready" },
-      { id: "live", name: "页内切到实时", defaultOn: true, cover: "ready" },
+      { id: "recording-tail", name: "写入中的录像回放", defaultOn: true, cover: "ready" },
+      { id: "event-history", name: "侧栏事件分页（全部 / 单路）", defaultOn: true, cover: "ready" },
+      { id: "live", name: "页内实时主码流 / 实时切换相机", defaultOn: true, cover: "ready" },
       { id: "export", name: "录像导出", defaultOn: true, cover: "partial" },
       { id: "timelapse", name: "延时摄影", defaultOn: false, cover: "api" },
       { id: "gbplay", name: "国标回放", defaultOn: false, cover: "api" },
@@ -113,16 +136,17 @@ export const CATALOG = [
     group: "core",
     defaultOn: true,
     apis: 87,
-    blurb: "总览、相机、用户、存储、许可、115 云盘、日志、证书与升级。检测开关也在这里。",
+    blurb: "本地查看相机、录像健康、版本、存储及日志。高级管理使用对应的官方设置。",
     features: [
       { id: "cameras", name: "相机管理 / 检测开关", defaultOn: true, cover: "ready" },
-      { id: "users", name: "多用户与 ACL", defaultOn: true, cover: "partial" },
-      { id: "storage", name: "存储与清理", defaultOn: true, cover: "partial" },
-      { id: "cloud115", name: "115 云盘", defaultOn: false, cover: "api" },
-      { id: "logs", name: "服务日志 / 自检", defaultOn: true, cover: "ready" },
-      { id: "acme", name: "HTTPS 证书", defaultOn: false, cover: "api" },
-      { id: "upgrade", name: "系统升级", defaultOn: true, cover: "api" },
-      { id: "license", name: "许可", defaultOn: true, cover: "ready" },
+      { id: "users", name: "用户列表 / 新建用户", defaultOn: true, cover: "partial", official: "users" },
+      { id: "storage", name: "存储空间与录像健康", defaultOn: true, cover: "partial", official: "storage" },
+      { id: "logs", name: "服务日志 / 自检", defaultOn: true, cover: "partial", official: "logs" },
+      { id: "upgrade", name: "版本与升级状态", defaultOn: true, cover: "partial", official: "system" },
+      { id: "license", name: "许可状态", defaultOn: true, cover: "partial", official: "license" },
+      ...["recording", "files", "cloud", "cloud115", "detection", "system", "notifications", "automations", "profile", "database"].map((id) => ({
+        id: `official-${id}`, name: OFFICIAL_AREAS[id][0], cover: "official", official: id,
+      })),
     ],
   },
 ];
@@ -224,7 +248,15 @@ export function countEnabled(state) {
 }
 
 export const COVER_LABEL = {
-  ready: "已复刻",
-  partial: "部分复刻",
+  ready: "本地可用",
+  partial: "部分本地",
   api: "仅接口",
+  official: "官方配置",
+};
+
+// Only draw switches that control a code path in the local UI.
+export const SWITCHABLE_FEATURES = {
+  live: ["hls"], events: ["sse", "tracks", "feedback", "event-video"], replay: ["export"],
+  identities: ["people", "visits", "pets"], training: ["label", "tensorrt", "vlm"],
+  integrations: ["gb28181", "homekit"], system: ["cameras", "users", "storage", "logs", "upgrade", "license"],
 };
