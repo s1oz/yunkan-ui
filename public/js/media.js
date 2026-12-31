@@ -208,8 +208,110 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
   return true;
 }
 
+export function attachMpegts(video, url, key, muted = true, extra = {}) {
+  stopPlayer(key);
+  const lib = window.mpegts;
+  if (!video || !url || !lib?.isSupported?.()) return false;
+  video.muted = muted;
+  video.autoplay = false;
+  video.playsInline = true;
+  video.setAttribute("playsinline", "");
+  video.volume = mediaVolume();
+  const player = lib.createPlayer({ type: "mpegts", isLive: true, url }, {
+    enableWorker: true, liveBufferLatencyChasing: true,
+    liveBufferLatencyMaxLatency: 1.5, liveBufferLatencyMinRemain: 0.3,
+  });
+  const rec = { hls: null, mpegts: player, video, url, live: true, source: "mpegts" };
+  players.set(key, rec);
+  let shown = false;
+  const active = () => players.get(key) === rec;
+  const fail = () => { if (!active()) return; stopPlayer(key); extra.onFail?.(); };
+  const check = () => {
+    if (!active() || shown || video.readyState < 2 || !video.videoWidth) return;
+    shown = true; extra.onPlay?.();
+  };
+  video.addEventListener("playing", check);
+  video.addEventListener("loadeddata", check);
+  rec.cleanup = () => {
+    video.removeEventListener("playing", check);
+    video.removeEventListener("loadeddata", check);
+    try { player.pause(); } catch {}
+    try { player.unload(); player.detachMediaElement(); player.destroy(); } catch {}
+  };
+  player.on(lib.Events.ERROR, fail);
+  try { player.attachMediaElement(video); player.load(); Promise.resolve(player.play()).catch(fail); }
+  catch { fail(); return false; }
+  return true;
+}
+
+export function attachWhep(video, url, key, muted = true, extra = {}) {
+  stopPlayer(key);
+  if (!video || !url || typeof window.RTCPeerConnection !== "function" || typeof window.fetch !== "function") return false;
+  video.muted = muted;
+  video.autoplay = false;
+  video.playsInline = true;
+  video.setAttribute("playsinline", "");
+  video.volume = mediaVolume();
+  const pc = new window.RTCPeerConnection(extra.rtcConfig || {});
+  const controller = new AbortController();
+  const rec = { hls: null, pc, video, url, live: true, source: "webrtc" };
+  players.set(key, rec);
+  let disposed = false, sessionUrl = "", shown = false;
+  const active = () => !disposed && players.get(key) === rec;
+  const check = () => {
+    if (!active() || shown || video.readyState < 2 || !video.videoWidth) return;
+    shown = true; extra.onPlay?.();
+  };
+  video.addEventListener("playing", check);
+  video.addEventListener("loadeddata", check);
+  pc.ontrack = (event) => {
+    if (!active()) return;
+    if (event.streams?.[0]) video.srcObject = event.streams[0];
+    else { const stream = video.srcObject || new window.MediaStream(); stream.addTrack(event.track); video.srcObject = stream; }
+    video.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => { if (active() && pc.connectionState === "failed") fail(); };
+  rec.cleanup = () => {
+    if (disposed) return;
+    disposed = true; controller.abort();
+    video.removeEventListener("playing", check); video.removeEventListener("loadeddata", check);
+    pc.ontrack = null; pc.onconnectionstatechange = null;
+    try { pc.close(); } catch {}
+    video.srcObject = null;
+    if (sessionUrl) window.fetch(sessionUrl, { method: "DELETE", headers: extra.headers || {} }).catch(() => {});
+  };
+  function fail() { if (!active()) return; rec.cleanup(); extra.onFail?.(); }
+  try {
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.addTransceiver("audio", { direction: "recvonly" });
+  } catch { fail(); return false; }
+  (async () => {
+    try {
+      const offer = await pc.createOffer();
+      if (!active()) return;
+      await pc.setLocalDescription(offer);
+      if (pc.iceGatheringState !== "complete") await new Promise((resolve) => {
+        const finish = () => { clearTimeout(timer); pc.removeEventListener("icegatheringstatechange", done); resolve(); };
+        const done = () => { if (pc.iceGatheringState === "complete") finish(); };
+        const timer = setTimeout(finish, 1500);
+        pc.addEventListener("icegatheringstatechange", done); done();
+      });
+      if (!active()) return;
+      const headers = { Accept: "application/sdp", "Content-Type": "application/sdp", ...(extra.headers || {}) };
+      const response = await window.fetch(url, { method: "POST", headers, body: pc.localDescription.sdp, signal: controller.signal });
+      if (!response.ok) throw new Error(`WHEP ${response.status}`);
+      const location = response.headers.get("Location");
+      if (location) sessionUrl = new URL(location, url).href;
+      const sdp = await response.text();
+      if (!active()) return;
+      await pc.setRemoteDescription({ type: "answer", sdp });
+    } catch { fail(); }
+  })();
+  return true;
+}
+
 export function catchUpLive(p) {
-  if (!p || !p.live || !p.video) return false;
+  if (!p || !p.live || !p.video || p.source === "webrtc") return false;
   const video = p.video;
   try {
     if (video.paused) video.play().catch(() => {});

@@ -317,6 +317,11 @@ test('main and AAC playback reject detection URLs and ambiguous legacy grants', 
   vm.runInContext(between('function streamHls(', 'function grantFresh('), h.context);
   const grant = {token:'t', live:{app:'live',stream:'cam'}, detect:{app:'detect',stream:'cam'}, aac_variant:{app:'live',stream:'cam-aac',token:'a'}};
   assert.equal(h.context.hlsFromGrant(grant),'/live/cam/hls.m3u8?token=t');
+  assert.equal(h.context.mpegtsFromGrant(grant),'/live/cam.live.ts?token=t');
+  const whep = new URL(h.context.whepFromGrant(grant));
+  assert.equal(whep.origin,'http://example.test');
+  assert.equal(whep.pathname,'/index/api/whep');
+  assert.deepEqual([...whep.searchParams],[['app','live'],['stream','cam'],['type','play'],['token','t']]);
   assert.equal(h.context.aacHlsFromGrant(grant),'/live/cam-aac/hls.m3u8?token=a');
   assert.equal(h.context.hlsFromGrant({app:'live',stream:'legacy'}),'/live/legacy/hls.m3u8');
   assert.equal(h.context.hlsFromGrant({url:'/live/legacy/hls.m3u8'}),'/live/legacy/hls.m3u8');

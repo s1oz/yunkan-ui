@@ -289,7 +289,7 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   background: rgba(0,0,0,.55); color: #fff; border: 0; border-radius: 6px;
   padding: 5px 8px; font-size: 12px; gap: 4px; align-items: center;
 }
-.protect.rail-off .rail-tab { display: inline-flex; }
+.protect.rail-off .rail-tab { display: inline-flex; top: 48px; }
 .mtile.has-sound { outline: 2px solid var(--ok); outline-offset: -2px; z-index: 3; }
 .mtile .snd-flag { display: none; }
 .mtile.has-sound .snd-flag { display: inline-flex; }
@@ -306,6 +306,16 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   position: relative; overflow: hidden; background: var(--media-bg);
   min-width: 0; min-height: 240px; height: 100%;
 }
+.live-transport {
+  position: absolute; z-index: 8; top: 8px; right: 8px; display: flex; align-items: center; gap: 6px;
+  padding: 5px 7px; border: 1px solid #ffffff3d; border-radius: 8px; color: #fff;
+  background: #07111cbd; font-size: 11px; backdrop-filter: blur(5px);
+}
+.live-transport select {
+  width: auto; min-width: 90px; padding: 3px 22px 3px 7px; border: 0; border-radius: 5px;
+  color: #fff; background: #ffffff24; font-size: 11px;
+}
+.live-transport option { color: #111; }
 .mtile {
   position: absolute; overflow: hidden; background: #07090c; cursor: grab; user-select: none;
   border: 1px solid rgba(255,255,255,.06);

@@ -52,6 +52,56 @@ test('live HLS matches the original UI low-latency configuration', () => {
   assert.equal(Object.hasOwn(options, 'startPosition'), false);
   h.stopPlayer('live');
 });
+function transportHarness(window) {
+  const context = vm.createContext({ window, document: {}, URL, AbortController, setTimeout, clearTimeout });
+  const src = fs.readFileSync(require('node:path').join(__dirname, '../public/js/media.js'), 'utf8').replace(/export /g, '');
+  vm.runInContext(src + ';globalThis.moduleApi = { attachMpegts, attachWhep, stopPlayer, players };', context);
+  return context.moduleApi;
+}
+test('MPEG-TS player attaches as live and is fully destroyed on transport switch', async () => {
+  let created;
+  class Player {
+    constructor(source, config) { this.source = source; this.config = config; this.handlers = new Map(); created = this; }
+    attachMediaElement(video) { this.video = video; }
+    load() {} play() { return Promise.resolve(); } pause() { this.paused = true; }
+    on(event, fn) { this.handlers.set(event, fn); } unload() { this.unloaded = true; }
+    detachMediaElement() { this.detached = true; } destroy() { this.destroyed = true; }
+  }
+  const media = transportHarness({ mpegts: { isSupported: () => true, Events: { ERROR: 'error' }, createPlayer: (source, config) => new Player(source, config) } });
+  const video = new Video();
+  assert.equal(media.attachMpegts(video, '/live/cam.live.ts', 'tile-cam'), true);
+  assert.equal(created.source.isLive, true); assert.equal(created.source.url, '/live/cam.live.ts');
+  assert.equal(created.config.liveBufferLatencyChasing, true);
+  media.stopPlayer('tile-cam');
+  assert.equal(created.destroyed, true); assert.equal(created.detached, true);
+});
+test('WHEP posts SDP, applies answer and deletes its session on teardown', async () => {
+  const calls = [];
+  class Peer {
+    constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'new'; this.listeners = new Map(); }
+    addTransceiver() {} createOffer() { return Promise.resolve({ type: 'offer', sdp: 'offer-sdp' }); }
+    setLocalDescription(value) { this.localDescription = value; return Promise.resolve(); }
+    setRemoteDescription(value) { this.answer = value; return Promise.resolve(); }
+    addEventListener(name, fn) { this.listeners.set(name, fn); } removeEventListener(name) { this.listeners.delete(name); }
+    close() { this.closed = true; }
+  }
+  let peer;
+  const window = {
+    RTCPeerConnection: class extends Peer { constructor(...args) { super(...args); peer = this; } },
+    fetch: async (url, options) => { calls.push({ url, options }); return { ok: true, headers: { get: () => '/index/api/whep/session/1' }, text: async () => 'answer-sdp' }; },
+  };
+  const media = transportHarness(window); const video = new Video();
+  assert.equal(media.attachWhep(video, 'http://example.test/index/api/whep?app=live&stream=cam&type=play', 'tile-cam', true, { headers: { Authorization: 'Bearer x' } }), true);
+  await new Promise(setImmediate);
+  assert.equal(calls[0].options.method, 'POST'); assert.equal(calls[0].options.body, 'offer-sdp');
+  assert.equal(calls[0].options.headers['Content-Type'], 'application/sdp');
+  assert.equal(peer.answer.type, 'answer'); assert.equal(peer.answer.sdp, 'answer-sdp');
+  media.stopPlayer('tile-cam');
+  await new Promise(setImmediate);
+  assert.equal(peer.closed, true);
+  assert.equal(calls[1].options.method, 'DELETE');
+  assert.equal(calls[1].url, 'http://example.test/index/api/whep/session/1');
+});
 test('native HLS waits for seekable, clamps behind, and reports only positioned media', () => {
   const h = harness(), v = new Video(); let ok = 0;
   assert.equal(h.attachHls(v, 'a', 'x', true, { secondsBehind: 30, onPlay: () => ok++ }), true);

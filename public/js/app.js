@@ -10,7 +10,7 @@ import {
   moduleById, countEnabled, FIRST_KEY,
 } from "./modules.js";
 import {
-  players, stopPlayer, stopAllPlayers, playMedia, attachHls, catchUpLive,
+  players, stopPlayer, stopAllPlayers, playMedia, attachHls, attachMpegts, attachWhep, catchUpLive,
   applyMediaVolume, setMediaVolumeGetter, mediaVolume,
 } from "./media.js";
 import { createEventIngress } from "./event-ingress.mjs";
@@ -214,6 +214,7 @@ function loadLivePrefs() {
   catch { S.livePrefs = {}; }
   if (!S.livePrefs.cams) S.livePrefs.cams = {};
   if (typeof S.livePrefs.muted !== "boolean") S.livePrefs.muted = true;
+  if (!["webrtc", "mpegts", "hls"].includes(S.livePrefs.transport)) S.livePrefs.transport = "webrtc";
   const vol = Number(S.livePrefs.volume);
   S.livePrefs.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 1;
   if (Object.prototype.hasOwnProperty.call(S.livePrefs, "audioId")) {
@@ -922,6 +923,30 @@ function mainStreamHls(grant, stream, explicit) {
 function hlsFromGrant(grant) {
   return mainStreamHls(grant, grant?.live || grant, !!grant?.live);
 }
+function grantLiveStream(grant) { return grant?.live || grant || {}; }
+function mpegtsFromGrant(grant) {
+  const stream = grantLiveStream(grant);
+  if (stream.mpegts_url || stream.ts_url) return stream.mpegts_url || stream.ts_url;
+  const app = stream.app || grant?.app || "live";
+  const name = stream.stream || grant?.stream;
+  if (!name) return "";
+  const base = String(stream.server_base || grant?.server_base || "").replace(/\/$/, "");
+  const token = stream.token || grant?.token || "";
+  return `${base}/${encodeURIComponent(app)}/${encodeURIComponent(name)}.live.ts${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+function whepFromGrant(grant) {
+  const stream = grantLiveStream(grant);
+  if (stream.webrtc_url || stream.whep_url) return stream.webrtc_url || stream.whep_url;
+  const app = stream.app || grant?.app || "live";
+  const name = stream.stream || grant?.stream;
+  if (!name) return "";
+  const base = String(stream.server_base || grant?.server_base || location.origin).replace(/\/$/, "");
+  const url = new URL(`${base}/index/api/whep`, location.href);
+  url.searchParams.set("app", app); url.searchParams.set("stream", name); url.searchParams.set("type", "play");
+  const token = stream.token || grant?.token || "";
+  if (token) url.searchParams.set("token", token);
+  return url.href;
+}
 
 function aacHlsFromGrant(grant) {
   return mainStreamHls(grant, grant?.aac_variant, true);
@@ -1489,7 +1514,7 @@ function applyTileSound(id, tile, wantSound) {
   const grant = S.grants && S.grants[id];
   wantSound = !!(wantSound && mosaicSoundAllowed());
   const aacUrl = wantSound ? aacHlsFromGrant(grant) : "";
-  const useSidecar = !!(wantSound && aacUrl);
+  const useSidecar = !!(wantSound && aacUrl && (tile.dataset.activeTransport || S.livePrefs.transport) === "hls");
   if (video) {
     video.volume = mediaVolume();
     video.muted = useSidecar ? true : !wantSound;
@@ -1539,7 +1564,7 @@ function setLiveAudio(id) {
 }
 
 async function startMosaicLive() {
-  if (!feat("live", "hls")) return;
+  if (!feat("live", "hls") && S.livePrefs.transport === "hls") return;
   const tiles = $$(".mtile");
   if (!tiles.length) return;
   await Promise.all(tiles.map((tile) => applyTileLive(tile.dataset.id, tile)));
@@ -1594,12 +1619,49 @@ async function focusTileAudio(id, tile) {
   toast(`${camName(cam || { id })} 有声`, "ok");
 }
 
-async function applyTileLive(id, tile) {
+async function applyTileLive(id, tile, force = false, transport = (S.livePrefs.transport || 'webrtc')) {
   const video = tileVideo(tile);
   const status = $("[data-main-status]", tile);
   const muteBtn = $("[data-act=tile-mute]", tile);
   if (muteBtn) muteBtn.textContent = tileWantsSound(id) ? "有声" : "已静音";
-  if (!feat("live", "hls") || !video) return false;
+  if (!video) return false;
+  const gen = tile._ykTransportGen = (tile._ykTransportGen || 0) + 1;
+  const key = "tile-" + id;
+  if (force) { stopPlayer(key); stopPlayer("aac-" + id); }
+  if (transport !== "hls") {
+    try {
+      const grant = await ensureGrant(id);
+      if (!tile.isConnected || tile._ykTransportGen !== gen) return false;
+      const cur = players.get(key);
+      if (!force && cur && cur.source === transport && isTilePlaying(tile)) return true;
+      stopPlayer(key);
+      const cam = S.cameras.find((c) => camId(c) === id) || {};
+      const caps = cam.stream_flags || cam;
+      const allowed = transport === "webrtc" ? caps.webrtc_enabled !== false && typeof window.RTCPeerConnection === "function" : caps.mpegts_enabled !== false && !!window.mpegts?.getFeatureList?.().mseLivePlayback;
+      const url = transport === "webrtc" ? whepFromGrant(grant) : mpegtsFromGrant(grant);
+      const next = transport === "webrtc" ? "mpegts" : "hls";
+      const fail = () => { if (tile.isConnected && tile._ykTransportGen === gen) applyTileLive(id, tile, true, next); };
+      if (!allowed || !url) { fail(); return false; }
+      tile.dataset.activeTransport = transport;
+      if (status) status.textContent = `${transport === "webrtc" ? "WebRTC" : "MPEG-TS"} 连接中`;
+      const onPlay = () => {
+        if (!tile.isConnected || tile._ykTransportGen !== gen) return;
+        if (status) status.textContent = transport === "webrtc" ? "WebRTC" : "MPEG-TS";
+        revealTileVideo(tile); applyTileSound(id, tile, tileWantsSound(id));
+      };
+      video.muted = true; video.volume = mediaVolume();
+      const headers = api.token ? { Authorization: `Bearer ${api.token}` } : {};
+      const attached = transport === "webrtc"
+        ? attachWhep(video, url, key, true, { headers, onPlay, onFail: fail })
+        : attachMpegts(video, url, key, true, { onPlay, onFail: fail });
+      if (!attached) fail();
+      return attached;
+    } catch {
+      if (tile.isConnected && tile._ykTransportGen === gen) applyTileLive(id, tile, true, transport === "webrtc" ? "mpegts" : "hls");
+      return false;
+    }
+  }
+  if (!feat("live", "hls")) { showTileSnap(tile); if (status) status.textContent = "HLS 未启用"; return false; }
   const unavailable = () => {
     showTileSnap(tile);
     stopPlayer("aac-" + id);
@@ -1607,7 +1669,7 @@ async function applyTileLive(id, tile) {
   };
   try {
     const grant = await ensureGrant(id);
-    if (!tile.isConnected) return false;
+    if (!tile.isConnected || tile._ykTransportGen !== gen) return false;
     const url = hlsFromGrant(grant);
     const cur = players.get("tile-" + id);
     if (cur && cur.url === url && isTilePlaying(tile)) {
@@ -1615,13 +1677,14 @@ async function applyTileLive(id, tile) {
       return true;
     }
     if (!url) { unavailable(); return false; }
-    if (status) status.textContent = "主码流";
+    tile.dataset.activeTransport = "hls";
+    if (status) status.textContent = "HLS 连接中";
     video.muted = true;
     video.volume = mediaVolume();
     const attached = attachHls(video, url, "tile-" + id, true, {
-      source: "main",
+      source: "hls",
       onPlay: () => {
-        if (status) status.textContent = "主码流";
+        if (status) status.textContent = "HLS";
         revealTileVideo(tile);
         applyTileSound(id, tile, tileWantsSound(id));
       },
@@ -1870,7 +1933,9 @@ function homeMosaicHtml(recent) {
   const list = [...(recent || [])].sort((a, b) => toMs(b.event_time) - toMs(a.event_time));
   return `
     <div class="protect ${S.railOn ? "" : "rail-off"} ${S.layoutLock ? "layout-lock" : ""}">
-      <div class="mosaic" id="mosaic">${S.cameras.map((c, index) => {
+      <div class="mosaic" id="mosaic">
+        <label class="live-transport" title="所有实时画面统一使用此传输方式"><span>直播</span><select data-live-transport aria-label="直播传输方式"><option value="webrtc" ${S.livePrefs.transport === "webrtc" ? "selected" : ""}>WebRTC</option><option value="mpegts" ${S.livePrefs.transport === "mpegts" ? "selected" : ""}>MPEG-TS</option><option value="hls" ${S.livePrefs.transport === "hls" ? "selected" : ""}>HLS</option></select></label>
+        ${S.cameras.map((c, index) => {
         const id = camId(c);
         const sounding = tileWantsSound(id);
         return `<div class="mtile ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
@@ -4391,6 +4456,14 @@ window.addEventListener("focus", () => {
   if (!document.hidden) recoverMosaicLive();
 });
 window.addEventListener("pageshow", () => recoverMosaicLive());
+
+root.addEventListener("change", (e) => {
+  const select = e.target.closest("[data-live-transport]");
+  if (!select) return;
+  S.livePrefs.transport = ["webrtc", "mpegts", "hls"].includes(select.value) ? select.value : "webrtc";
+  localStorage.setItem(LIVE_KEY, JSON.stringify(S.livePrefs));
+  $$("#mosaic .mtile").forEach((tile) => { void applyTileLive(tile.dataset.id, tile, true); });
+});
 
 bindPtz();
 if (new URLSearchParams(location.search).has("demo")) enterDemo();
