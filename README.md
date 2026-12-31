@@ -37,7 +37,7 @@ Login / preview: ![Login](./docs/screenshots/login.png)
 - 🖥️ **Free-form mosaic** — drag, resize, mix portrait and landscape tiles. Click a tile to hear that camera only.
 - 🔊 **Main-stream live video** — click the protocol button next to PTZ (or the first button on a tile without PTZ) to cycle **WebRTC → MPEG-TS → HLS** for the entire workbench. The choice is saved in this browser; a tile may fall back to a different protocol or to a snapshot, never to the substream. In-page live replay still uses main-stream HLS. Audio can use the AAC variant.
 - 🕹️ **On-video PTZ** — on supported cameras, the `云台` button toggles PTZ. The on-video arrow shows the direction; press and hold to move, then release to stop.
-- ⚡ **Event rail** — camera + home/away, type + confidence, relative and wall-clock time. Collapse the rail when you want the wall full-bleed.
+- ⚡ **Event rail** — camera + home/away, type + confidence, relative and wall-clock time. A new unread event briefly highlights its camera tile, even if the rail is collapsed.
 - 🎯 **Event center** — annotated snapshots, detections and tracks; play a short event video or jump to its time in the continuous recording. Clicking the event preview or opening its video marks that event as read.
 - 📼 **Timeline replay** — seek, progress, playback speed, and in-page live; filter events by all cameras or one camera. See [YunKan 1.0.3 compatibility](./docs/yunkan-1.0.3.md).
 - 🧩 **Add-ons** — turn capabilities on only when you need them (identities, training, GB28181, HomeKit, …).

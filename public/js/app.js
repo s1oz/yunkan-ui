@@ -568,6 +568,19 @@ async function enrichLiveEvent(ev) {
   return ev;
 }
 
+const tileEventTimers = new WeakMap();
+
+function highlightEventCamera(cameraId) {
+  const tile = $$("#home-keep .mtile").find((el) => el.dataset.id === String(cameraId ?? ""));
+  if (!tile) return;
+  clearTimeout(tileEventTimers.get(tile));
+  tile.classList.add("has-new-event");
+  tileEventTimers.set(tile, setTimeout(() => {
+    tile.classList.remove("has-new-event");
+    tileEventTimers.delete(tile);
+  }, 3200));
+}
+
 function paintLiveEvent(ev) {
   if (ev.unread) S.unread = (Number(S.unread) || 0) + 1;
   const route = S.route === "live" ? "home" : S.route;
@@ -614,6 +627,7 @@ function paintLiveEvent(ev) {
   if (!when || when > Date.now() - 2 * 60 * 1000) {
     const who = ev.camera_name || ev.camera_id || "摄像机";
     toast(`${who} · ${eventTitle(ev)}`);
+    if (route === "home" && ev.unread) highlightEventCamera(ev.camera_id);
   }
 }
 

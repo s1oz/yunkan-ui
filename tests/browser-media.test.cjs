@@ -83,8 +83,9 @@ test('real browser media element advances and media helper teardown is inert', {
   }
 });
 
-test('workbench PTZ, protocol cycling, event reads and runtime metrics work in the browser', {skip: !chromium && 'Playwright is not installed'}, async (t) => {
-  const publicDir = path.resolve(__dirname, '../public');
+const publicDir = path.resolve(__dirname, '../public');
+
+async function openWorkbenchBrowser(t) {
   const mime = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css'};
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -103,6 +104,11 @@ test('workbench PTZ, protocol cycling, event reads and runtime metrics work in t
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
   const url = `http://127.0.0.1:${server.address().port}`;
   await page.route('**/*', (route) => route.request().url().startsWith(`${url}/`) ? route.continue() : route.abort());
+  return {page, url};
+}
+
+test('workbench PTZ, protocol cycling, event reads and runtime metrics work in the browser', {skip: !chromium && 'Playwright is not installed'}, async (t) => {
+  const {page, url} = await openWorkbenchBrowser(t);
   await page.goto(`${url}/?demo=1#/home`);
   const firstPtz = page.locator('.mtile.ptz-enabled').first();
   const tile = page.locator(`.mtile[data-id="${await firstPtz.getAttribute('data-id')}"]`);
@@ -169,4 +175,46 @@ test('workbench PTZ, protocol cycling, event reads and runtime metrics work in t
   const details = await runtime.textContent();
   assert.match(details, /推理 ONNX Runtime · 解码 未上报/);
   assert.match(details, /CPU 24.2%（已上报进程合计） · 内存 32.4 MB（已上报进程合计）/);
+});
+
+test('new unread events highlight only the matching camera and renew its timer', {skip: !chromium && 'Playwright is not installed'}, async (t) => {
+  const {page, url} = await openWorkbenchBrowser(t);
+  // The demo disables the network stream. Export the real frame handler only in this fixture.
+  await page.route('**/js/app.js', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({response, body: (await response.text()) + '\nexport { onSseFrame };\n'});
+  });
+  await page.clock.install();
+  await page.goto(`${url}/?demo=1#/home`);
+  const camera = page.locator('.mtile[data-id="cam-1"]');
+  await camera.waitFor();
+  const highlighted = page.locator('.mtile.has-new-event');
+  const sendEvent = (id, options = {}) => page.evaluate(async ({id, options}) => {
+    const {onSseFrame} = await import('/js/app.js');
+    const {age = 0, ...fields} = options;
+    await onSseFrame({name: 'message', data: JSON.stringify({
+      id, camera_id: 'cam-1', summary: '门前检测', event_time: new Date(Date.now() - age).toISOString(), ...fields,
+    })});
+  }, {id, options});
+
+  assert.equal(await highlighted.count(), 0, 'initial unread events do not highlight tiles');
+  await sendEvent('old-fixture', {age: 180000});
+  await sendEvent('read-fixture', {is_read: true});
+  await sendEvent('unmapped-fixture', {camera_id: 'unknown'});
+  assert.equal(await highlighted.count(), 0);
+  await sendEvent('fresh-fixture');
+  assert.deepEqual(await highlighted.evaluateAll((tiles) => tiles.map((el) => el.dataset.id)), ['cam-1']);
+  const border = await camera.evaluate((el) => {
+    const style = getComputedStyle(el, '::after');
+    return {shadow: style.boxShadow, pointerEvents: style.pointerEvents};
+  });
+  assert.match(border.shadow, /3px inset/);
+  assert.equal(border.pointerEvents, 'none');
+  await page.clock.fastForward(2000);
+  await sendEvent('next-fixture');
+  await page.clock.fastForward(1500);
+  assert.equal(await highlighted.count(), 1, 'the previous timeout must not clear a newer alert');
+  await sendEvent('next-fixture');
+  await page.clock.fastForward(1800);
+  assert.equal(await highlighted.count(), 0, 'the border clears and duplicate events do not extend it');
 });

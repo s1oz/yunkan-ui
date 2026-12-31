@@ -311,6 +311,10 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   border: 1px solid rgba(255,255,255,.06);
 }
 .mtile:hover { z-index: 2; outline: 1px solid var(--accent); outline-offset: -1px; }
+.mtile.has-new-event::after {
+  content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  box-shadow: inset 0 0 0 3px var(--warn);
+}
 .protect.layout-lock .mtile { cursor: default; }
 .protect.layout-lock .mtile .rz { display: none; }
 .mtile .rz {
