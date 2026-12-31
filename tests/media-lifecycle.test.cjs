@@ -41,6 +41,17 @@ function harness(hls = false) {
   vm.runInContext(src + ';globalThis.moduleApi = { attachHls, stopPlayer, players };', context);
   return { ...context.moduleApi, timers, fire: () => { const batch = [...timers.values()]; timers.clear(); batch.forEach((t) => t.fn()); } };
 }
+test('live HLS matches the original UI low-latency configuration', () => {
+  const h = harness(true), v = new Video();
+  h.attachHls(v, 'live.m3u8', 'live', true);
+  const options = h.players.get('live').hls.options;
+  assert.equal(options.enableWorker, true);
+  assert.equal(options.lowLatencyMode, true);
+  assert.equal(Object.hasOwn(options, 'liveSyncDuration'), false);
+  assert.equal(Object.hasOwn(options, 'liveMaxLatencyDuration'), false);
+  assert.equal(Object.hasOwn(options, 'startPosition'), false);
+  h.stopPlayer('live');
+});
 test('native HLS waits for seekable, clamps behind, and reports only positioned media', () => {
   const h = harness(), v = new Video(); let ok = 0;
   assert.equal(h.attachHls(v, 'a', 'x', true, { secondsBehind: 30, onPlay: () => ok++ }), true);

@@ -162,15 +162,18 @@ export function attachHls(video, url, key, muted = true, extra = {}) {
   if (window.Hls && window.Hls.isSupported()) {
     const hls = new window.Hls({
       enableWorker: true,
-      startPosition: behind > 0 ? -behind : (hasStart ? startAt : -1),
       lowLatencyMode: live,
-      liveSyncDuration: live ? 2 : Math.max(1, behind),
-      liveMaxLatencyDuration: live ? 8 : undefined,
-      maxLiveSyncPlaybackRate: live ? 1.8 : 1,
-      maxBufferLength: live ? 8 : 30,
-      maxMaxBufferLength: live ? 16 : 60,
-      backBufferLength: live ? 8 : 30,
-      maxBufferSize: live ? 6000000 : 30000000,
+      // Match the native UI's low-latency live HLS defaults. Explicit live sync
+      // and buffer overrides can pin playback behind the current live edge.
+      ...(!live ? {
+        startPosition: behind > 0 ? -behind : (hasStart ? startAt : -1),
+        liveSyncDuration: Math.max(1, behind),
+        maxLiveSyncPlaybackRate: 1,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        backBufferLength: 30,
+        maxBufferSize: 30000000,
+      } : {}),
     });
     rec.hls = hls;
     const on = (event, fn) => {
@@ -223,4 +226,3 @@ export function catchUpLive(p) {
   } catch {}
   return false;
 }
-

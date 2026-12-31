@@ -323,22 +323,25 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   background: #000;
 }
 .ptz-overlay {
-  position: absolute; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  display: none; grid-template: ". up ." 42px "left stop right" 42px ". down ." 42px / 42px 42px 42px; gap: 5px;
-  padding: 8px; border-radius: 14px; background: #07111c9c; backdrop-filter: blur(5px);
+  position: absolute; z-index: 6; inset: 0; display: none; pointer-events: none;
 }
-.mtile.ptz-active .ptz-overlay { display: grid; }
+.mtile.ptz-active .ptz-overlay { display: block; }
 .ptz-overlay button {
-  display: grid; place-items: center; padding: 0; color: #fff; background: #ffffff2b;
+  position: absolute; width: 42px; height: 42px; display: grid; place-items: center; padding: 0; color: #fff; background: #07111c9c;
   border: 1px solid #ffffff55; border-radius: 9px; cursor: pointer; touch-action: none;
+  pointer-events: auto; backdrop-filter: blur(5px);
 }
 .ptz-overlay button:hover, .ptz-overlay button.moving { background: var(--accent); }
 .ptz-overlay [data-ptz-dir] svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.ptz-overlay [data-ptz-dir]:nth-child(1) { grid-area: up; }
-.ptz-overlay [data-ptz-dir]:nth-child(2) { grid-area: left; }
-.ptz-overlay [data-ptz-stop] { grid-area: stop; color: #ffaca6; }
-.ptz-overlay [data-ptz-dir]:nth-child(4) { grid-area: right; }
-.ptz-overlay [data-ptz-dir]:nth-child(5) { grid-area: down; }
+.ptz-overlay [data-ptz-dir]:nth-child(1) { top: 12px; left: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(2) { top: 60px; left: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(3) { top: 12px; right: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(4) { top: 60px; right: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(5) { bottom: 60px; left: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(6) { bottom: 12px; left: 60px; }
+.ptz-overlay [data-ptz-dir]:nth-child(7) { bottom: 12px; right: 12px; }
+.ptz-overlay [data-ptz-dir]:nth-child(8) { bottom: 60px; right: 60px; }
+.ptz-overlay [data-ptz-stop] { left: 50%; bottom: 12px; transform: translateX(-50%); color: #ffaca6; }
 .tile-tools [data-ptz-toggle][aria-pressed="true"] { background: var(--accent); }
 .mtile img, .mtile video {
   position: absolute; inset: 0;

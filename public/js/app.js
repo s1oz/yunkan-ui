@@ -1809,9 +1809,11 @@ function ptzTools(index, name) {
   const arrow = (dir, label, d) => `<button type="button" data-ptz-dir="${dir}" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${d}"/></svg></button>`;
   return `<button type="button" data-ptz-toggle="${id}" aria-pressed="false" title="${esc(name)} · 点击激活画面云台控制">云台</button>
     <div class="ptz-overlay" id="${id}" aria-label="${esc(name)} · 画面云台控制">
-      ${arrow("up", "向上", "M12 19V5m-7 7 7-7 7 7")}
-      ${arrow("left", "向左", "M19 12H5m7 7-7-7 7-7")}<button type="button" data-ptz-stop aria-label="停止" title="停止">■</button>${arrow("right", "向右", "M5 12h14m-7-7 7 7-7 7")}
-      ${arrow("down", "向下", "M12 5v14m7-7-7 7-7-7")}
+      ${arrow("up", "向上", "M12 19V5m-7 7 7-7 7 7")}${arrow("left", "向左", "M19 12H5m7 7-7-7 7-7")}
+      ${arrow("up", "向上", "M12 19V5m-7 7 7-7 7 7")}${arrow("right", "向右", "M5 12h14m-7-7 7 7-7 7")}
+      ${arrow("left", "向左", "M19 12H5m7 7-7-7 7-7")}${arrow("down", "向下", "M12 5v14m7-7-7 7-7-7")}
+      ${arrow("down", "向下", "M12 5v14m7-7-7 7-7-7")}${arrow("right", "向右", "M5 12h14m-7-7 7 7-7 7")}
+      <button type="button" data-ptz-stop aria-label="停止" title="停止">■</button>
     </div>`;
 }
 
