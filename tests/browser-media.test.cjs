@@ -82,3 +82,91 @@ test('real browser media element advances and media helper teardown is inert', {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('workbench PTZ, protocol cycling, event reads and runtime metrics work in the browser', {skip: !chromium && 'Playwright is not installed'}, async (t) => {
+  const publicDir = path.resolve(__dirname, '../public');
+  const mime = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css'};
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    const file = path.join(publicDir, pathname === '/' ? 'index.html' : pathname);
+    if (!file.startsWith(publicDir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, {'content-type': mime[path.extname(file)] || 'application/octet-stream'});
+    res.end(fs.readFileSync(file));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch({headless: true});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  const url = `http://127.0.0.1:${server.address().port}`;
+  await page.route('**/*', (route) => route.request().url().startsWith(`${url}/`) ? route.continue() : route.abort());
+  await page.goto(`${url}/?demo=1#/home`);
+  const firstPtz = page.locator('.mtile.ptz-enabled').first();
+  const tile = page.locator(`.mtile[data-id="${await firstPtz.getAttribute('data-id')}"]`);
+  const protocol = tile.locator('[data-act=cycle-live-transport]');
+  await protocol.waitFor();
+  assert.equal(await tile.locator('[data-ptz-toggle] + [data-act=cycle-live-transport]').count(), 1);
+  assert.equal(await page.locator('#mosaic select').count(), 0);
+  const box = await tile.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.65);
+  await tile.locator('.ptz-arrow[data-direction=right]').waitFor();
+  assert.equal(await tile.locator('.media').evaluate((el) => getComputedStyle(el).cursor), 'none');
+  await tile.locator('[data-ptz-toggle]').click();
+  assert.equal(await tile.locator('[data-ptz-toggle]').getAttribute('aria-pressed'), 'false');
+  assert.equal(await tile.locator('.ptz-arrow[data-direction]').count(), 0);
+  for (const label of ['MPEG-TS', 'HLS', 'WebRTC', 'MPEG-TS']) {
+    await protocol.click();
+    const labels = await page.locator('[data-act=cycle-live-transport]').allTextContents();
+    assert.ok(labels.length > 1 && labels.every((text) => text.startsWith(label)), labels.join(', '));
+  }
+  await page.reload();
+  await protocol.waitFor();
+  assert.match(await protocol.textContent(), /^MPEG-TS/);
+
+  const unread = page.locator('.rail .ev.unread');
+  await unread.first().waitFor();
+  const clipId = await unread.first().getAttribute('data-id');
+  await unread.first().getByRole('button', {name: '播放事件视频'}).click();
+  await page.locator('#event-video-dialog[open]').waitFor();
+  assert.equal(await unread.and(page.locator(`[data-id="${clipId}"]`)).count(), 0);
+  await page.getByRole('button', {name: '关闭事件视频'}).click();
+  await page.getByRole('link', {name: /事件中心/}).click();
+  const eventFrame = page.locator('#ev-view .ev-frame');
+  await eventFrame.waitFor();
+  const targetId = await unread.first().getAttribute('data-id');
+  // Open that camera filter on a fresh events page without marking its first event read.
+  const cameraId = await page.evaluate(async (id) => {
+    const {api} = await import('/js/api.js');
+    return (await api.get(`/api/events/${id}`)).camera_id;
+  }, targetId);
+  await page.evaluate((id) => { location.hash = `/events?cam=${id}`; }, cameraId);
+  await page.locator(`#ev-view .ev-frame[data-id="${targetId}"]`).waitFor();
+  await eventFrame.click();
+  assert.equal(await unread.and(page.locator(`[data-id="${targetId}"]`)).count(), 0);
+  const recorded = await page.evaluate(async (ids) => {
+    const {api} = await import('/js/api.js');
+    return Promise.all(ids.map(async (id) => (await api.get(`/api/events/${id}`)).unread));
+  }, [clipId, targetId]);
+  assert.deepEqual(recorded, [false, false]);
+
+  // Replace the demo shortcut (flat totals) with the per-process payload.
+  await page.route('**/js/mock.js', async (route) => {
+    const source = fs.readFileSync(path.join(publicDir, 'js/mock.js'), 'utf8');
+    const fixture = [
+      'if (p === "/api/system/status") return { inference: "portable" };',
+      'if (p === "/api/system/metrics") return { processes: { api: {cpu_pct: 0, rss_mb: "12.4"}, detection: {cpu_pct: "24.2", rss_mb: 20}, offline: {cpu_pct: "", rss_mb: null} } };',
+      'if (p === "/api/detection/status") return { analyzer: {backend: "ONNX Runtime"} };',
+      'const body = opts.json || {};',
+    ].join('\n');
+    await route.fulfill({contentType: 'text/javascript', body: source.replace('const body = opts.json || {};', fixture)});
+  });
+  await page.goto(`${url}/?demo=1&fixture=runtime#/system`);
+  const runtime = page.locator('.sheet').filter({has: page.getByRole('heading', {name: '运行时'})});
+  await runtime.waitFor();
+  const details = await runtime.textContent();
+  assert.match(details, /推理 ONNX Runtime · 解码 未上报/);
+  assert.match(details, /CPU 24.2%（已上报进程合计） · 内存 32.4 MB（已上报进程合计）/);
+});

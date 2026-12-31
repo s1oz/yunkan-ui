@@ -35,13 +35,14 @@ Login / preview: ![Login](./docs/screenshots/login.png)
 ## What you get
 
 - 🖥️ **Free-form mosaic** — drag, resize, mix portrait and landscape tiles. Click a tile to hear that camera only.
-- 🔊 **Main-stream live video** — both the workbench and in-page live replay use main `live` HLS; audio can use the AAC variant. If the main codec cannot be played, the UI shows snapshots instead of switching to the substream.
+- 🔊 **Main-stream live video** — click the protocol button next to PTZ (or the first button on a tile without PTZ) to cycle **WebRTC → MPEG-TS → HLS** for the entire workbench. The choice is saved in this browser; a tile may fall back to a different protocol or to a snapshot, never to the substream. In-page live replay still uses main-stream HLS. Audio can use the AAC variant.
+- 🕹️ **On-video PTZ** — on supported cameras, the `云台` button toggles PTZ. The on-video arrow shows the direction; press and hold to move, then release to stop.
 - ⚡ **Event rail** — camera + home/away, type + confidence, relative and wall-clock time. Collapse the rail when you want the wall full-bleed.
-- 🎯 **Event center** — annotated snapshots, detections and tracks; play a short event video or jump to its time in the continuous recording.
+- 🎯 **Event center** — annotated snapshots, detections and tracks; play a short event video or jump to its time in the continuous recording. Clicking the event preview or opening its video marks that event as read.
 - 📼 **Timeline replay** — seek, progress, playback speed, and in-page live; filter events by all cameras or one camera. See [YunKan 1.0.3 compatibility](./docs/yunkan-1.0.3.md).
 - 🧩 **Add-ons** — turn capabilities on only when you need them (identities, training, GB28181, HomeKit, …).
 - 🌙 **Day / night** — one header button.
-- ⚙️ **Official settings** — the gear opens the stock YunKan admin on the **same hostname**, port `23406` (not a hardcoded IP).
+- ⚙️ **System management** — the overview shows reported inference, decoding, CPU and memory data. When only per-process resource metrics are available, it labels their sum as such; missing values are shown as not reported. The gear opens the stock YunKan admin on the **same hostname**, port `23406` (not a hardcoded IP).
 
 ## Requirements
 

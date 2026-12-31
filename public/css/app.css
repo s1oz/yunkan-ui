@@ -306,16 +306,6 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   position: relative; overflow: hidden; background: var(--media-bg);
   min-width: 0; min-height: 240px; height: 100%;
 }
-.live-transport {
-  position: absolute; z-index: 8; top: 8px; right: 8px; display: flex; align-items: center; gap: 6px;
-  padding: 5px 7px; border: 1px solid #ffffff3d; border-radius: 8px; color: #fff;
-  background: #07111cbd; font-size: 11px; backdrop-filter: blur(5px);
-}
-.live-transport select {
-  width: auto; min-width: 90px; padding: 3px 22px 3px 7px; border: 0; border-radius: 5px;
-  color: #fff; background: #ffffff24; font-size: 11px;
-}
-.live-transport option { color: #111; }
 .mtile {
   position: absolute; overflow: hidden; background: #07090c; cursor: grab; user-select: none;
   border: 1px solid rgba(255,255,255,.06);
@@ -332,7 +322,8 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   width: 100%; height: 100%; transform-origin: center center;
   background: #000;
 }
-.mtile.ptz-enabled .media { cursor: crosshair; touch-action: none; }
+.mtile.ptz-enabled .media { cursor: default; touch-action: none; }
+.mtile.ptz-enabled:has(> .ptz-arrow[data-direction]) .media { cursor: none; }
 .ptz-arrow {
   position: absolute; z-index: 4; width: 30px; height: 30px; display: none; pointer-events: none;
   fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
@@ -372,7 +363,7 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   align-items: center; flex-wrap: wrap;
 }
 .mtile .tile-tools, .mtile:hover .tile-tools, .mtile:focus-within .tile-tools { display: flex; }
-.tile-tools button, .tile-tools .tile-stream {
+.tile-tools button {
   background: rgba(0,0,0,.55); color: #fff; border: 0; border-radius: 4px;
   padding: 3px 7px; font-size: 11px;
 }

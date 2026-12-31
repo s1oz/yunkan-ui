@@ -209,12 +209,15 @@ function applyTheme() {
   document.documentElement.dataset.theme = themeIsDay() ? "day" : "night";
 }
 
+const LIVE_TRANSPORTS = { webrtc: "WebRTC", mpegts: "MPEG-TS", hls: "HLS" };
+const LIVE_TRANSPORT_ORDER = Object.keys(LIVE_TRANSPORTS);
+
 function loadLivePrefs() {
   try { S.livePrefs = JSON.parse(localStorage.getItem(LIVE_KEY) || "{}") || {}; }
   catch { S.livePrefs = {}; }
   if (!S.livePrefs.cams) S.livePrefs.cams = {};
   if (typeof S.livePrefs.muted !== "boolean") S.livePrefs.muted = true;
-  if (!["webrtc", "mpegts", "hls"].includes(S.livePrefs.transport)) S.livePrefs.transport = "webrtc";
+  if (!LIVE_TRANSPORT_ORDER.includes(S.livePrefs.transport)) S.livePrefs.transport = "webrtc";
   const vol = Number(S.livePrefs.volume);
   S.livePrefs.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 1;
   if (Object.prototype.hasOwnProperty.call(S.livePrefs, "audioId")) {
@@ -1619,15 +1622,26 @@ async function focusTileAudio(id, tile) {
   toast(`${camName(cam || { id })} 有声`, "ok");
 }
 
-async function applyTileLive(id, tile, force = false, transport = (S.livePrefs.transport || 'webrtc')) {
+function updateTileTransport(tile, status, playing) {
+  const button = $("[data-act=cycle-live-transport]", tile);
+  if (!button) return;
+  const preferred = S.livePrefs.transport;
+  const label = LIVE_TRANSPORTS[preferred];
+  const next = LIVE_TRANSPORTS[LIVE_TRANSPORT_ORDER[(LIVE_TRANSPORT_ORDER.indexOf(preferred) + 1) % LIVE_TRANSPORT_ORDER.length]];
+  const active = playing === "snapshot" ? "快照" : LIVE_TRANSPORTS[playing];
+  button.textContent = active && playing !== preferred ? `${label} → ${active}` : label;
+  button.title = `全局直播首选 ${label} · 点击切换到 ${next}${status ? ` · 本路：${status}` : ""}`;
+  button.setAttribute("aria-label", button.title);
+}
+
+async function applyTileLive(id, tile, force = false, transport = S.livePrefs.transport) {
   const video = tileVideo(tile);
-  const status = $("[data-main-status]", tile);
   const muteBtn = $("[data-act=tile-mute]", tile);
   if (muteBtn) muteBtn.textContent = tileWantsSound(id) ? "有声" : "已静音";
   if (!video) return false;
   const gen = tile._ykTransportGen = (tile._ykTransportGen || 0) + 1;
   const key = "tile-" + id;
-  if (force) { stopPlayer(key); stopPlayer("aac-" + id); }
+  if (force) { stopPlayer(key); stopPlayer("aac-" + id); updateTileTransport(tile, "连接中"); }
   if (transport !== "hls") {
     try {
       const grant = await ensureGrant(id);
@@ -1643,10 +1657,10 @@ async function applyTileLive(id, tile, force = false, transport = (S.livePrefs.t
       const fail = () => { if (tile.isConnected && tile._ykTransportGen === gen) applyTileLive(id, tile, true, next); };
       if (!allowed || !url) { fail(); return false; }
       tile.dataset.activeTransport = transport;
-      if (status) status.textContent = `${transport === "webrtc" ? "WebRTC" : "MPEG-TS"} 连接中`;
+      updateTileTransport(tile, `${LIVE_TRANSPORTS[transport]} 连接中`);
       const onPlay = () => {
         if (!tile.isConnected || tile._ykTransportGen !== gen) return;
-        if (status) status.textContent = transport === "webrtc" ? "WebRTC" : "MPEG-TS";
+        updateTileTransport(tile, LIVE_TRANSPORTS[transport], transport);
         revealTileVideo(tile); applyTileSound(id, tile, tileWantsSound(id));
       };
       video.muted = true; video.volume = mediaVolume();
@@ -1661,11 +1675,12 @@ async function applyTileLive(id, tile, force = false, transport = (S.livePrefs.t
       return false;
     }
   }
-  if (!feat("live", "hls")) { showTileSnap(tile); if (status) status.textContent = "HLS 未启用"; return false; }
+  if (!feat("live", "hls")) { showTileSnap(tile); updateTileTransport(tile, "HLS 未启用，显示快照", "snapshot"); return false; }
   const unavailable = () => {
+    if (!tile.isConnected || tile._ykTransportGen !== gen) return;
     showTileSnap(tile);
     stopPlayer("aac-" + id);
-    if (status) status.textContent = "主码流不可用";
+    updateTileTransport(tile, "主码流不可用，显示快照", "snapshot");
   };
   try {
     const grant = await ensureGrant(id);
@@ -1678,13 +1693,14 @@ async function applyTileLive(id, tile, force = false, transport = (S.livePrefs.t
     }
     if (!url) { unavailable(); return false; }
     tile.dataset.activeTransport = "hls";
-    if (status) status.textContent = "HLS 连接中";
+    updateTileTransport(tile, "HLS 连接中");
     video.muted = true;
     video.volume = mediaVolume();
     const attached = attachHls(video, url, "tile-" + id, true, {
       source: "hls",
       onPlay: () => {
-        if (status) status.textContent = "HLS";
+        if (!tile.isConnected || tile._ykTransportGen !== gen) return;
+        updateTileTransport(tile, "HLS", "hls");
         revealTileVideo(tile);
         applyTileSound(id, tile, tileWantsSound(id));
       },
@@ -1957,7 +1973,6 @@ function homeMosaicHtml(recent) {
   return `
     <div class="protect ${S.railOn ? "" : "rail-off"} ${S.layoutLock ? "layout-lock" : ""}">
       <div class="mosaic" id="mosaic">
-        <label class="live-transport" title="所有实时画面统一使用此传输方式"><span>直播</span><select data-live-transport aria-label="直播传输方式"><option value="webrtc" ${S.livePrefs.transport === "webrtc" ? "selected" : ""}>WebRTC</option><option value="mpegts" ${S.livePrefs.transport === "mpegts" ? "selected" : ""}>MPEG-TS</option><option value="hls" ${S.livePrefs.transport === "hls" ? "selected" : ""}>HLS</option></select></label>
         ${S.cameras.map((c) => {
         const id = camId(c);
         const sounding = tileWantsSound(id);
@@ -1971,7 +1986,7 @@ function homeMosaicHtml(recent) {
           ${ptz ? `<svg class="ptz-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>` : ""}
           <div class="tile-tools">
             ${ptz ? `<button type="button" data-ptz-toggle aria-pressed="true" title="画面云台已开启，点击关闭以拖动布局">云台</button>` : ""}
-            <span class="tile-stream" data-main-status>主码流</span>
+            <button type="button" data-act="cycle-live-transport">${LIVE_TRANSPORTS[S.livePrefs.transport]}</button>
             <button data-act="tile-mute" data-id="${esc(id)}">${sounding ? "有声" : "已静音"}</button>
             ${volHtml("tile-vol")}
           </div>
@@ -2012,7 +2027,7 @@ function eventStageHtml(ev) {
   if (!ev) return `<div class="empty" style="margin:24px">选择右侧事件</div>`;
   const src = S.showBoxes ? eventSnapUrl(ev, { annotate: true }) : eventSnapUrl(ev);
   return `
-    <div class="ev-frame" id="ev-frame" data-z="ev">
+    <div class="ev-frame" id="ev-frame" data-z="ev" data-act="read-event-frame" data-id="${esc(ev.id)}">
       ${src ? `<img id="ev-img" data-src="${esc(src)}" alt="" />` : ""}
       <canvas class="track-cv" id="ev-cv"></canvas>
     </div>
@@ -2796,6 +2811,29 @@ function recordingHealthCard(pack) {
     <div class="toolbar">${officialButton("recording")}</div></div>`;
 }
 
+function runtimeSummary(pack) {
+  const { status, metrics, detection, selfCheck } = pack;
+  const label = (...values) => values.find((v) => typeof v === "string" && v.trim() && !/^(portable|unknown|—|-)$/i.test(v.trim()))?.trim() || "未上报";
+  const number = (value) => {
+    if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const processes = Object.values(metrics?.processes || {});
+  function usage(key, unit) {
+    const total = number(metrics?.[key]);
+    if (total != null) return `${Number(total.toFixed(1))}${unit}`;
+    const samples = processes.map((row) => number(row?.[key])).filter((n) => n != null);
+    return samples.length ? `${Number(samples.reduce((sum, n) => sum + n, 0).toFixed(1))}${unit}（已上报进程合计）` : "未上报";
+  }
+  return {
+    inference: label(detection?.analyzer?.backend, status?.inference, selfCheck?.inference_ep),
+    decode: label(status?.decode, detection?.hwaccel_decode, status?.hwaccel_decode),
+    cpu: usage("cpu_pct", "%"),
+    memory: usage("rss_mb", " MB"),
+  };
+}
+
 function systemPage(pack) {
   const tabs = [
     ["overview", "总览"],
@@ -2811,12 +2849,11 @@ function systemPage(pack) {
   const admin = ["admin", "owner"].includes(S.me?.role);
   let body = "";
   if (S.sysTab === "overview") {
-    const st = pack.status || {};
-    const metrics = pack.metrics || {};
+    const runtime = runtimeSummary(pack);
     body = `${findingHtml(S.alerts)}<div class="grid-2">
       <div class="sheet"><h3 style="margin-top:0">运行时</h3>
-        <p>推理 ${esc(st.inference || pack.detection?.analyzer?.backend || "—")} · 解码 ${esc(st.decode || "—")}<br>
-        CPU ${esc(metrics.cpu_pct ?? "—")}% · 内存 ${esc(metrics.rss_mb ?? "—")} MB</p>
+        <p>推理 ${esc(runtime.inference)} · 解码 ${esc(runtime.decode)}<br>
+        CPU ${esc(runtime.cpu)} · 内存 ${esc(runtime.memory)}</p>
         ${pack.detection?.total != null ? `<p>检测运行 ${esc(pack.detection.running ?? "—")} / ${esc(pack.detection.total)} 路</p>` : ""}</div>
       <div class="sheet"><h3 style="margin-top:0">服务</h3>
         ${asList(pack.services, ["services"]).map((s) =>
@@ -2968,7 +3005,7 @@ function eventPopHtml(ev) {
         <span class="tiny muted">${esc([ev.camera_name || "", eventDir(ev), fmtTime(ev.event_time)].filter(Boolean).join(" · "))}</span>
         <button class="btn icon ghost" data-act="close-pop" type="button">${I.x}</button>
       </div>
-      <div class="evpop-b"><div class="zview" data-z="evpop" id="ev-frame">
+      <div class="evpop-b"><div class="zview" data-z="evpop" id="ev-frame" data-act="read-event-frame" data-id="${esc(ev.id)}">
         ${src ? `<img data-src="${esc(src)}" alt="" />` : ""}
         <canvas class="track-cv"></canvas>
       </div></div>
@@ -3035,6 +3072,7 @@ function closeEventVideo(resume = true) {
 
 async function showEventVideo(id) {
   if (!id) return;
+  void markEventRead(id);
   closeEventVideo();
   const railRows = S._replayRailPages?.[replayRailKey()]?.rows || [];
   const ev = [...S.recent, ...S.events, ...S.replayAllEvents, ...railRows].find((row) => String(row.id) === String(id));
@@ -3926,7 +3964,7 @@ async function renderInteg() {
 async function renderSystem() {
   const gen = S._renderGen, route = S.route, tab = S.sysTab;
   const current = () => renderCurrent(gen, route) && S.sysTab === tab;
-  const pack = { status: S.pack.status, metrics: S.pack.metrics, space: S.pack.space, errors: {} };
+  const pack = { status: S.pack.status, metrics: S.pack.metrics, selfCheck: S.pack.selfCheck, space: S.pack.space, errors: {} };
   const requests = tab === "overview" ? [["services", "/api/system/services"], ["version", "/api/system/version"], ["recordings", "/api/recordings/health"], ["detection", "/api/detection/status"]] :
     tab === "users" ? [["users", "/api/users"]] : tab === "license" ? [["license", "/api/license/status"]] :
     tab === "upgrade" ? [["version", "/api/system/version"]] :
@@ -3971,7 +4009,7 @@ root.addEventListener("submit", async (e) => {
 
 root.addEventListener("click", async (e) => {
   const pop = e.target.closest?.("#evpop");
-  if (pop && !e.target.closest(".evpop-h, .evpop-f, button, a, input, .chip, img")) {
+  if (pop && !e.target.closest(".evpop-h, .evpop-f, button, a, input, .chip, img, [data-act=read-event-frame]")) {
     const st = zoomMap.get("evpop") || { s: 1 };
     if (st.s <= 1.01) {
       closeEventPop();
@@ -4043,9 +4081,17 @@ root.addEventListener("click", async (e) => {
       return;
     }
     if (act === "open-unread") { await showEventPop(el.dataset.id); return; }
+    if (act === "read-event-frame") { await markEventRead(el.dataset.id); return; }
     if (act === "close-pop") { closeEventPop(); return; }
     if (act === "event-video") { await showEventVideo(el.dataset.id); return; }
     if (act === "close-event-video") { closeEventVideo(); return; }
+    if (act === "cycle-live-transport") {
+      const i = LIVE_TRANSPORT_ORDER.indexOf(S.livePrefs.transport);
+      S.livePrefs.transport = LIVE_TRANSPORT_ORDER[(i + 1) % LIVE_TRANSPORT_ORDER.length];
+      localStorage.setItem(LIVE_KEY, JSON.stringify(S.livePrefs));
+      $$("#mosaic .mtile").forEach((tile) => { void applyTileLive(tile.dataset.id, tile, true); });
+      return;
+    }
     if (act === "reset-layout") {
       S.mosaicLayout = null;
       localStorage.removeItem(LAYOUT_KEY);
@@ -4482,14 +4528,6 @@ window.addEventListener("focus", () => {
   if (!document.hidden) recoverMosaicLive();
 });
 window.addEventListener("pageshow", () => recoverMosaicLive());
-
-root.addEventListener("change", (e) => {
-  const select = e.target.closest("[data-live-transport]");
-  if (!select) return;
-  S.livePrefs.transport = ["webrtc", "mpegts", "hls"].includes(select.value) ? select.value : "webrtc";
-  localStorage.setItem(LIVE_KEY, JSON.stringify(S.livePrefs));
-  $$("#mosaic .mtile").forEach((tile) => { void applyTileLive(tile.dataset.id, tile, true); });
-});
 
 bindPtz();
 if (new URLSearchParams(location.search).has("demo")) enterDemo();
