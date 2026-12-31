@@ -1706,7 +1706,7 @@ function zoomHintText(tile) {
   const id = tile && tile.dataset.id;
   const st = id ? zoomMap.get(id) : null;
   if (st && st.s > 1.01) return `${st.s.toFixed(1)}x`;
-  return defaultZoomHint();
+  return tile?.classList.contains("ptz-enabled") ? "按住画面转动 · 松开停止" : defaultZoomHint();
 }
 function refreshZoomHints() {
   $$(".mtile .zoom-hint").forEach((h) => {
@@ -1867,66 +1867,89 @@ function eventVideoButton(ev, style = "chip") {
   return `<button class="${style === "primary" ? "btn sm primary" : "chip"}" ${attrs}>事件视频</button>`;
 }
 
-function ptzTools(index, name) {
-  const id = `ptz-${index}`;
-  const arrow = (dir, label, d) => `<button type="button" data-ptz-dir="${dir}" aria-label="${label}" title="${label}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="${d}"/></svg></button>`;
-  return `<button type="button" data-ptz-toggle="${id}" aria-pressed="false" title="${esc(name)} · 点击激活画面云台控制">云台</button>
-    <div class="ptz-overlay" id="${id}" aria-label="${esc(name)} · 画面云台控制">
-      ${arrow("up", "向上", "M12 19V5m-7 7 7-7 7 7")}${arrow("left", "向左", "M19 12H5m7 7-7-7 7-7")}
-      ${arrow("up", "向上", "M12 19V5m-7 7 7-7 7 7")}${arrow("right", "向右", "M5 12h14m-7-7 7 7-7 7")}
-      ${arrow("left", "向左", "M19 12H5m7 7-7-7 7-7")}${arrow("down", "向下", "M12 5v14m7-7-7 7-7-7")}
-      ${arrow("down", "向下", "M12 5v14m7-7-7 7-7-7")}${arrow("right", "向右", "M5 12h14m-7-7 7 7-7 7")}
-      <button type="button" data-ptz-stop aria-label="停止" title="停止">■</button>
-    </div>`;
-}
-
 function bindPtz() {
-  let motion;
-  const path = (tile) => `/api/cameras/${encodeURIComponent(tile.dataset.id)}/ptz`;
+  let preview, motion;
+  const stopping = new Map();
   const send = (url, json) => api.request(url, { method: "POST", json, timeoutMs: 4000 });
-  function stop(job) {
-    if (!job) return;
-    if (motion === job) motion = null;
-    clearTimeout(job.timer);
-    job.button.classList.remove("moving");
-    send(`${job.url}/stop`, {}).catch(() => toast("云台停止失败，请再次点击停止", "bad"));
-    job.move?.finally(() => send(`${job.url}/stop`, {}).catch(() => {}));
+  const surface = (target) => target?.closest?.(".mtile.ptz-enabled .media");
+  function clearPreview() {
+    preview?.removeAttribute("data-direction");
+    preview = null;
   }
-  function start(button, pointerId) {
-    stop(motion);
-    const job = motion = { button, url: path(button.closest(".mtile")), pointerId };
-    button.classList.add("moving");
-    job.move = send(job.url, { direction: button.dataset.ptzDir, speed: 1 }).catch(() => {
-      toast("云台控制失败，请检查设备或权限", "bad");
-      if (motion === job) stop(job);
-    });
-    job.timer = setTimeout(() => stop(job), 5000);
+  function point(e, media) {
+    clearPreview();
+    const tile = media.closest(".mtile");
+    const rect = tile.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return;
+    const dx = x / rect.width - 0.5, dy = y / rect.height - 0.5;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 0.07) return;
+    const direction = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
+    preview = $(".ptz-arrow", tile);
+    preview.style.left = `${Math.max(16, Math.min(x, rect.width - 16))}px`;
+    preview.style.top = `${Math.max(16, Math.min(y, rect.height - 16))}px`;
+    preview.dataset.direction = direction;
+    return direction;
+  }
+  function stop() {
+    if (!motion) return;
+    const job = motion;
+    motion = null;
+    clearTimeout(job.timer);
+    const sendStop = () => send(`${job.url}/stop`, {}).catch(() => toast("云台停止失败，请检查摄像头连接", "bad"));
+    const pending = job.pending;
+    const immediate = sendStop();
+    // A late move can overtake the first stop; don't start another move on that camera until both settle.
+    stopping.set(job.url, Promise.all([immediate, pending ? job.move.then(sendStop) : null])
+      .finally(() => stopping.delete(job.url)));
   }
   root.addEventListener("click", (e) => {
     const toggle = e.target.closest("[data-ptz-toggle]");
-    if (toggle) {
-      const tile = toggle.closest(".mtile");
-      const on = !tile.classList.contains("ptz-active");
-      document.querySelectorAll(".mtile.ptz-active").forEach((el) => { el.classList.remove("ptz-active"); el.querySelector("[data-ptz-toggle]")?.setAttribute("aria-pressed", "false"); });
-      if (on) tile.classList.add("ptz-active");
-      toggle.setAttribute("aria-pressed", String(on));
-      return;
-    }
-    const stopButton = e.target.closest("[data-ptz-stop]");
-    if (stopButton) { const tile = stopButton.closest(".mtile"); if (motion?.button.closest(".mtile") === tile) stop(motion); else send(`${path(tile)}/stop`, {}).catch(() => {}); }
+    if (!toggle) return;
+    dismiss();
+    const tile = toggle.closest(".mtile");
+    const enabled = tile.classList.toggle("ptz-enabled");
+    toggle.setAttribute("aria-pressed", String(enabled));
+    toggle.title = enabled ? "画面云台已开启，点击关闭以拖动布局" : "开启画面云台";
+    refreshZoomHints();
+  });
+  root.addEventListener("pointermove", (e) => {
+    if (motion) return;
+    const media = surface(e.target);
+    if (media && e.pointerType !== "touch") point(e, media);
+    else clearPreview();
+  });
+  root.addEventListener("pointerout", (e) => {
+    if (!motion && surface(e.target) !== surface(e.relatedTarget)) clearPreview();
   });
   root.addEventListener("pointerdown", (e) => {
-    const button = e.target.closest(".ptz-active [data-ptz-dir]");
-    if (!button || e.button !== 0 || !e.isPrimary) return;
-    e.preventDefault(); button.setPointerCapture(e.pointerId); start(button, e.pointerId);
+    const media = surface(e.target);
+    if (!media || e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    if (motion) return;
+    const direction = point(e, media);
+    if (!direction) return;
+    const url = `/api/cameras/${encodeURIComponent(media.closest(".mtile").dataset.id)}/ptz`;
+    if (stopping.has(url)) return;
+    media.setPointerCapture(e.pointerId);
+    const job = motion = { url, pointerId: e.pointerId, pending: true };
+    job.move = send(url, { direction, speed: 1 }).catch(() => {
+      toast("云台控制失败，请检查设备或权限", "bad");
+      if (motion === job) stop();
+    }).finally(() => { job.pending = false; });
+    job.timer = setTimeout(dismiss, 5000);
   });
-  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) window.addEventListener(type, (e) => { if (motion?.pointerId === e.pointerId) stop(motion); }, true);
-  function dismiss() {
-    stop(motion);
-    document.querySelectorAll(".mtile.ptz-active").forEach((el) => { el.classList.remove("ptz-active"); el.querySelector("[data-ptz-toggle]")?.setAttribute("aria-pressed", "false"); });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    window.addEventListener(type, (e) => {
+      if (motion?.pointerId === e.pointerId) dismiss();
+    }, true);
   }
+  function dismiss() { stop(); clearPreview(); }
   for (const type of ["blur", "pagehide", "hashchange", "resize"]) window.addEventListener(type, dismiss);
   document.addEventListener("visibilitychange", () => { if (document.hidden) dismiss(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && motion) { e.preventDefault(); dismiss(); }
+  }, true);
 }
 
 function homeMosaicHtml(recent) {
@@ -1935,22 +1958,24 @@ function homeMosaicHtml(recent) {
     <div class="protect ${S.railOn ? "" : "rail-off"} ${S.layoutLock ? "layout-lock" : ""}">
       <div class="mosaic" id="mosaic">
         <label class="live-transport" title="所有实时画面统一使用此传输方式"><span>直播</span><select data-live-transport aria-label="直播传输方式"><option value="webrtc" ${S.livePrefs.transport === "webrtc" ? "selected" : ""}>WebRTC</option><option value="mpegts" ${S.livePrefs.transport === "mpegts" ? "selected" : ""}>MPEG-TS</option><option value="hls" ${S.livePrefs.transport === "hls" ? "selected" : ""}>HLS</option></select></label>
-        ${S.cameras.map((c, index) => {
+        ${S.cameras.map((c) => {
         const id = camId(c);
         const sounding = tileWantsSound(id);
-        return `<div class="mtile ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
+        const ptz = c.has_ptz === true && feat("live", "ptz");
+        return `<div class="mtile ${ptz ? "ptz-enabled" : ""} ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
           <div class="media">
             <img data-src="/api/cameras/${esc(id)}/snapshot" alt="" />
             <video class="live-video" playsinline muted autoplay hidden></video>
             <video class="live-aac" playsinline muted autoplay></video>
           </div>
+          ${ptz ? `<svg class="ptz-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>` : ""}
           <div class="tile-tools">
-            ${c.has_ptz === true && feat("live", "ptz") ? ptzTools(index, camName(c)) : ""}
+            ${ptz ? `<button type="button" data-ptz-toggle aria-pressed="true" title="画面云台已开启，点击关闭以拖动布局">云台</button>` : ""}
             <span class="tile-stream" data-main-status>主码流</span>
             <button data-act="tile-mute" data-id="${esc(id)}">${sounding ? "有声" : "已静音"}</button>
             ${volHtml("tile-vol")}
           </div>
-          <div class="zoom-hint">${defaultZoomHint()}</div>
+          <div class="zoom-hint">${ptz ? "按住画面转动 · 松开停止" : defaultZoomHint()}</div>
           <div class="cap"><i class="dot ${isOnline(c) ? "on" : "off"}"></i>${esc(camName(c))}
             ${c.detection_enabled ? `<span class="pill accent">AI</span>` : ""}
             <span class="snd-flag pill ready">有声</span></div>
@@ -4258,6 +4283,7 @@ root.addEventListener("pointerdown", (e) => {
   if (!tile) return;
   const box = $("#mosaic");
   if (!box) return;
+  if (tile.classList.contains("ptz-enabled") && e.target.closest(".media")) return;
   const id = tile.dataset.id;
   const st = zoomMap.get(id) || { s: 1, x: 0, y: 0 };
   const br = box.getBoundingClientRect();
@@ -4430,8 +4456,8 @@ root.addEventListener("dblclick", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" && e.key !== "Esc") return;
-  if ($("#event-video-dialog[open], .mtile.ptz-active")) return;
+  if (e.defaultPrevented || (e.key !== "Escape" && e.key !== "Esc")) return;
+  if ($("#event-video-dialog[open]")) return;
   const fsTile = pageFsTile();
   if (fsTile) {
     e.preventDefault();
