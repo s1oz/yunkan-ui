@@ -355,6 +355,19 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   background: rgba(0,0,0,.55); color: #fff; border: 0; border-radius: 4px;
   padding: 3px 7px; font-size: 11px;
 }
+.ptz-panel {
+  position: fixed; inset: auto; margin: 0; width: 160px; padding: 8px;
+  background: #121923ed; color: white; border: 1px solid #ffffff38; border-radius: 10px;
+  box-shadow: 0 6px 22px #0006; cursor: default; text-align: center; user-select: none;
+}
+.ptz-panel header { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.ptz-panel b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ptz-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 5px 0; }
+.ptz-pad button { background: #ffffff21; height: 34px; padding: 0; touch-action: none; }
+.ptz-pad [data-dir] { font-size: 18px; }
+.ptz-pad [data-stop] { color: #ffaca6; }
+.ptz-pad button:hover, .ptz-pad button.moving { background: var(--accent); color: white; }
+.ptz-panel small { font-size: 11px; color: #c5cfdf; }
 .vol-ctl {
   display: inline-flex; align-items: center; gap: 4px;
   color: var(--muted); flex: none; cursor: default;

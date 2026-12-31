@@ -256,7 +256,7 @@ export const COVER_LABEL = {
 
 // Only draw switches that control a code path in the local UI.
 export const SWITCHABLE_FEATURES = {
-  live: ["hls"], events: ["sse", "tracks", "feedback", "event-video"], replay: ["export"],
+  live: ["hls", "ptz"], events: ["sse", "tracks", "feedback", "event-video"], replay: ["export"],
   identities: ["people", "visits", "pets"], training: ["label", "tensorrt", "vlm"],
   integrations: ["gb28181", "homekit"], system: ["cameras", "users", "storage", "logs", "upgrade", "license"],
 };
