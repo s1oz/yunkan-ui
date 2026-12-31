@@ -1810,7 +1810,7 @@ function ptzTools(index, name) {
   const key = (dir, label, d) => `<button type="button" data-dir="${dir}" aria-label="${label}" title="${label}">${icon(d)}</button>`;
   return `<button type="button" popovertarget="${id}" title="${esc(name)} · 云台控制">${icon("M8 1v14M1 8h14M6 3l2-2 2 2M6 13l2 2 2-2M3 6L1 8l2 2M13 6l2 2-2 2")} 云台</button>
     <div class="ptz-panel" id="${id}" popover role="group" aria-label="${esc(name)} · 云台控制">
-      <header><b>${esc(name)}</b><button type="button" popovertarget="${id}" popovertargetaction="hide" aria-label="关闭云台">${I.x}</button></header>
+      <header><b>${esc(name)}</b><button type="button" data-screen-ptz aria-pressed="false">画面拖动</button><button type="button" popovertarget="${id}" popovertargetaction="hide" aria-label="关闭云台">${I.x}</button></header>
       <div class="ptz-pad">
         ${key("zoom_out", "缩小", "M3 8h10")}${key("up", "向上", "M3 10l5-5 5 5")}${key("zoom_in", "放大", "M3 8h10M8 3v10")}
         ${key("left", "向左", "M10 3L5 8l5 5")}<button type="button" data-stop aria-label="停止" title="停止">${icon("M4 4h8v8H4z")}</button>${key("right", "向右", "M6 3l5 5-5 5")}
@@ -1822,12 +1822,14 @@ function ptzTools(index, name) {
 
 function bindPtz() {
   let motion;
+  let screenTile;
   const path = (btn) => `/api/cameras/${encodeURIComponent(btn.closest(".mtile").dataset.id)}/ptz`;
   const send = (url, json) => api.request(url, { method: "POST", json, timeoutMs: 4000 });
   const stop = (url) => send(`${url}/stop`, {}).catch(() => toast("云台停止失败，请再次点击停止", "bad"));
   function release() {
     const job = motion;
     if (!job || job.done) return;
+    if (job.cleanup) { motion = null; job.cleanup(); stop(`/api/cameras/${encodeURIComponent(job.tile.dataset.id)}/ptz`); return; }
     job.done = true;
     clearTimeout(job.timer);
     job.button.classList.remove("moving");
@@ -1846,17 +1848,50 @@ function bindPtz() {
     job.timer = setTimeout(release, pointerId == null ? 300 : 5000);
   }
   root.addEventListener("pointerdown", (e) => {
+    const media = e.target.closest(".mtile.ptz-drag .media");
+    if (media && e.button === 0 && e.isPrimary) {
+      const tile = media.closest(".mtile");
+      const startX = e.clientX, startY = e.clientY;
+      const drag = { tile, pointerId: e.pointerId, direction: null };
+      motion = drag;
+      media.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      drag.move = (ev) => {
+        if (motion !== drag || ev.pointerId !== drag.pointerId) return;
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (Math.hypot(dx, dy) < 12) return;
+        const direction = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
+        if (direction !== drag.direction) {
+          drag.direction = direction;
+          send(`/api/cameras/${encodeURIComponent(tile.dataset.id)}/ptz`, { direction, speed: 0.7 }).catch(() => toast("云台控制失败，请检查设备或权限", "bad"));
+        }
+      };
+      media.addEventListener("pointermove", drag.move);
+      drag.cleanup = () => media.removeEventListener("pointermove", drag.move);
+      return;
+    }
     const button = e.target.closest(".ptz-panel [data-dir]");
     if (!button || e.button !== 0 || !e.isPrimary) return;
     button.setPointerCapture(e.pointerId);
     start(button, e.pointerId);
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    window.addEventListener(type, (e) => { if (motion?.pointerId === e.pointerId) release(); }, true);
+    window.addEventListener(type, (e) => {
+      if (motion?.pointerId !== e.pointerId) return;
+      if (motion.cleanup) { const job = motion; motion = null; job.cleanup(); stop(`/api/cameras/${encodeURIComponent(job.tile.dataset.id)}/ptz`); }
+      else release();
+    }, true);
   }
   root.addEventListener("click", (e) => {
     const button = e.target.closest(".ptz-panel button");
     if (!button) return;
+    if (button.hasAttribute("data-screen-ptz")) {
+      const panel = button.closest(".ptz-panel");
+      const tile = panel.closest(".mtile");
+      if (screenTile === tile) { screenTile.classList.remove("ptz-drag"); screenTile = null; button.setAttribute("aria-pressed", "false"); }
+      else { screenTile?.classList.remove("ptz-drag"); screenTile = tile; tile.classList.add("ptz-drag"); button.setAttribute("aria-pressed", "true"); }
+      return;
+    }
     if (button.hasAttribute("data-stop")) {
       if (motion && !motion.done) release();
       else stop(path(button));
@@ -1872,6 +1907,7 @@ function bindPtz() {
   }, true);
   function dismiss() {
     release();
+    screenTile?.classList.remove("ptz-drag"); screenTile = null;
     $(".ptz-panel:popover-open")?.hidePopover();
   }
   for (const type of ["blur", "pagehide", "hashchange", "resize"]) window.addEventListener(type, dismiss);

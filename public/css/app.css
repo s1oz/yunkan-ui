@@ -322,6 +322,12 @@ body.yk-home .stage.fill { visibility: hidden; pointer-events: none; }
   width: 100%; height: 100%; transform-origin: center center;
   background: #000;
 }
+.mtile.ptz-drag .media { cursor: crosshair; touch-action: none; }
+.mtile.ptz-drag .media::after {
+  content: "拖动画面控制云台 · 松开停止"; position: absolute; left: 50%; top: 12px; z-index: 4;
+  transform: translateX(-50%); padding: 4px 9px; border-radius: 999px; color: #fff;
+  background: #0009; font-size: 11px; white-space: nowrap; pointer-events: none;
+}
 .mtile img, .mtile video {
   position: absolute; inset: 0;
   width: 100%; height: 100%; object-fit: contain; background: #000; display: block;
