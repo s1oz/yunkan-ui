@@ -1362,12 +1362,14 @@ function wheelViewZoom(el, key, e, max = 6) {
 
 function panViewPointer(el, key, e) {
   const st = zoomMap.get(key) || { s: 1, x: 0, y: 0 };
+  delete el.dataset.panned;
   if (st.s <= 1.01) return false;
   e.preventDefault();
   const x0 = st.x, y0 = st.y, ox = e.clientX, oy = e.clientY;
   const prev = el.style.cursor;
   el.style.cursor = "grabbing";
   const move = (ev) => {
+    if (Math.hypot(ev.clientX - ox, ev.clientY - oy) > 5) el.dataset.panned = "1";
     st.x = x0 + (ev.clientX - ox);
     st.y = y0 + (ev.clientY - oy);
     viewZoom(el, st);
@@ -1939,6 +1941,9 @@ function bindPtz() {
     dismiss();
     const tile = toggle.closest(".mtile");
     const enabled = tile.classList.toggle("ptz-enabled");
+    if (enabled && !$(".ptz-arrow", tile)) {
+      tile.insertAdjacentHTML("beforeend", `<svg class="ptz-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>`);
+    }
     toggle.setAttribute("aria-pressed", String(enabled));
     toggle.title = enabled ? "画面云台已开启，点击关闭以拖动布局" : "开启画面云台";
     refreshZoomHints();
@@ -1991,20 +1996,19 @@ function homeMosaicHtml(recent) {
         const id = camId(c);
         const sounding = tileWantsSound(id);
         const ptz = c.has_ptz === true && feat("live", "ptz");
-        return `<div class="mtile ${ptz ? "ptz-enabled" : ""} ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
+        return `<div class="mtile ${sounding ? "has-sound" : ""}" data-id="${esc(id)}" tabindex="0" style="${tileLayoutStyle(id)}">
           <div class="media">
             <img data-src="/api/cameras/${esc(id)}/snapshot" alt="" />
             <video class="live-video" playsinline muted autoplay hidden></video>
             <video class="live-aac" playsinline muted autoplay></video>
           </div>
-          ${ptz ? `<svg class="ptz-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>` : ""}
           <div class="tile-tools">
-            ${ptz ? `<button type="button" data-ptz-toggle aria-pressed="true" title="画面云台已开启，点击关闭以拖动布局">云台</button>` : ""}
+            ${ptz ? `<button type="button" data-ptz-toggle aria-pressed="false" title="开启画面云台">云台</button>` : ""}
             <button type="button" data-act="cycle-live-transport">${LIVE_TRANSPORTS[S.livePrefs.transport]}</button>
             <button data-act="tile-mute" data-id="${esc(id)}">${sounding ? "有声" : "已静音"}</button>
             ${volHtml("tile-vol")}
           </div>
-          <div class="zoom-hint">${ptz ? "按住画面转动 · 松开停止" : defaultZoomHint()}</div>
+          <div class="zoom-hint">${defaultZoomHint()}</div>
           <div class="cap"><i class="dot ${isOnline(c) ? "on" : "off"}"></i>${esc(camName(c))}
             ${c.detection_enabled ? `<span class="pill accent">AI</span>` : ""}
             <span class="snd-flag pill ready">有声</span></div>
@@ -3019,7 +3023,7 @@ function eventPopHtml(ev) {
         <span class="tiny muted">${esc([ev.camera_name || "", eventDir(ev), fmtTime(ev.event_time)].filter(Boolean).join(" · "))}</span>
         <button class="btn icon ghost" data-act="close-pop" type="button">${I.x}</button>
       </div>
-      <div class="evpop-b"><div class="zview" data-z="evpop" id="ev-frame" data-act="read-event-frame" data-id="${esc(ev.id)}">
+      <div class="evpop-b"><div class="zview" data-z="evpop" id="ev-frame" data-act="close-pop">
         ${src ? `<img data-src="${esc(src)}" alt="" />` : ""}
         <canvas class="track-cv"></canvas>
       </div></div>
@@ -3032,7 +3036,7 @@ function eventPopHtml(ev) {
           <button class="btn sm" data-act="fb" data-id="${ev.id}" data-v="correct">正确</button>
           <button class="btn sm" data-act="fb" data-id="${ev.id}" data-v="false">误报</button>` : ""}
         <button class="btn sm danger" data-act="del-ev" data-id="${ev.id}">删除</button>
-        <span class="tiny muted">滚轮缩放 · 拖动平移</span>
+        <span class="tiny muted">点击图片关闭 · 滚轮缩放 · 拖动平移</span>
       </div>
     </div>
   </div>`;
@@ -4023,7 +4027,7 @@ root.addEventListener("submit", async (e) => {
 
 root.addEventListener("click", async (e) => {
   const pop = e.target.closest?.("#evpop");
-  if (pop && !e.target.closest(".evpop-h, .evpop-f, button, a, input, .chip, img, [data-act=read-event-frame]")) {
+  if (pop && !e.target.closest(".evpop-h, .evpop-f, button, a, input, .chip, .zview")) {
     const st = zoomMap.get("evpop") || { s: 1 };
     if (st.s <= 1.01) {
       closeEventPop();
@@ -4096,7 +4100,11 @@ root.addEventListener("click", async (e) => {
     }
     if (act === "open-unread") { await showEventPop(el.dataset.id); return; }
     if (act === "read-event-frame") { await markEventRead(el.dataset.id); return; }
-    if (act === "close-pop") { closeEventPop(); return; }
+    if (act === "close-pop") {
+      if (el.dataset.panned) { delete el.dataset.panned; return; }
+      closeEventPop();
+      return;
+    }
     if (act === "event-video") { await showEventVideo(el.dataset.id); return; }
     if (act === "close-event-video") { closeEventVideo(); return; }
     if (act === "cycle-live-transport") {
